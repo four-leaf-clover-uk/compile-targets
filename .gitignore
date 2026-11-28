@@ -1,0 +1,12 @@
+# Byte-compiled output
+*.elc
+
+# Nix build results
+result
+result-*
+
+# direnv / nix-direnv
+.direnv/
+
+# Native compilation cache
+*.eln
