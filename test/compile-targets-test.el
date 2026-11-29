@@ -28,6 +28,7 @@
 (require 'compile-targets-nix)
 (require 'compile-targets-pre-commit)
 (require 'compile-targets-go-task)
+(require 'compile-targets-make)
 
 (defmacro compile-targets-test--with-temp-project (files &rest body)
   "Create a temporary directory containing FILES and evaluate BODY in it.
@@ -149,13 +150,16 @@ The files are loaded again rather than required, so the test does not
 depend on no other test having loaded them already."
   (let ((compile-targets-providers nil))
     (dolist (file '("compile-targets-nix" "compile-targets-pre-commit"
-                    "compile-targets-go-task"))
+                    "compile-targets-go-task" "compile-targets-make"))
       (load file nil t))
-    (dolist (name '(nix pre-commit go-task))
+    (dolist (name '(nix pre-commit go-task make))
       (should (alist-get name compile-targets-providers)))
     (should (equal (compile-targets-provider-markers
                     (alist-get 'nix compile-targets-providers))
                    '("flake.nix")))
+    (should (equal (compile-targets-provider-markers
+                    (alist-get 'make compile-targets-providers))
+                   '("GNUmakefile" "Makefile" "makefile")))
     (let ((markers (compile-targets-provider-markers
                     (alist-get 'go-task compile-targets-providers))))
       (should (member "Taskfile.yml" markers))
@@ -790,6 +794,116 @@ text call is made with the same `--list-all' scope."
                          default-directory))
           (should (eq (compile-targets-target-provider target) 'go-task)))))))
 
+;;; The make provider
+
+(defconst compile-targets-test--makefile
+  (string-join
+   '(".DEFAULT_GOAL := help"
+     "VERSION = 1.2.3"
+     "PATH = /bin:/usr/bin"
+     ".PHONY: help test lint"
+     ""
+     "help: ## Show this help"
+     "\t@echo help"
+     ""
+     "test:"
+     "\t./run.sh"
+     ""
+     "# a plain comment, which is not a target either"
+     "lint: ## Lint the sources"
+     "\tgrep -n 'lint: missing' Makefile || true"
+     "\tvar-assignment := inside-a-recipe"
+     ""
+     "a b: ## Two names in one rule"
+     "\t@true"
+     ""
+     "bin/app: main.o"
+     "\t$(CC) -o $@ $<"
+     ""
+     "%.o: %.c"
+     "\t$(CC) -c $<"
+     ""
+     "merged :: left"
+     "\t@true"
+     "merged :: right"
+     "\t@true"
+     ""
+     "inline: ; @echo inline"
+     ""
+     "long: dep1 \\"
+     "      dep2"
+     "\t@true"
+     ""
+     "$(BIN): $(SRCS)"
+     "\t@true"
+     ""
+     "ifeq ($(DEBUG),1)"
+     "debug-build: ## Debug build"
+     "\t@true"
+     "else"
+     "release-build: ## Release build"
+     "\t@true"
+     "endif")
+   "\n")
+  "A Makefile exercising the shapes the reader has to tell apart.
+Variable assignments (one of them with a colon in its value), special
+dot-targets, pattern rules, recipe lines that contain what looks like a
+rule, an inline recipe, a double-colon rule, a continued line, a rule
+whose target is a variable, and both branches of a conditional.")
+
+(ert-deftest compile-targets-make-reads-targets-and-descriptions ()
+  "Rule targets are read; assignments, recipes and patterns are not.
+The `##' convention supplies the annotation, and a target declared by
+two rules appears once."
+  (should (equal (compile-targets-make--targets-from-text
+                  compile-targets-test--makefile)
+                 '(("help" . "Show this help")
+                   ("test" . "")
+                   ("lint" . "Lint the sources")
+                   ("a" . "Two names in one rule")
+                   ("b" . "Two names in one rule")
+                   ("bin/app" . "")
+                   ("merged" . "")
+                   ("inline" . "")
+                   ("long" . "")
+                   ;; Both branches are listed: reading the file does
+                   ;; not evaluate conditionals.
+                   ("debug-build" . "Debug build")
+                   ("release-build" . "Release build")))))
+
+(ert-deftest compile-targets-make-runs-targets-in-the-makefile-directory ()
+  "Targets run where the Makefile is, since make looks no further."
+  (compile-targets-test--with-temp-project
+      (("Makefile" . "help: ## Show this help\n\t@echo help\ntest:\n\t@true\n"))
+    (let ((targets (compile-targets-make--targets default-directory)))
+      (should (equal (compile-targets-test--keys targets)
+                     '("make: help" "make: test")))
+      (should (equal (compile-targets-test--command targets "make: help")
+                     "make help"))
+      (should (equal (compile-targets-target-description
+                      (compile-targets-test--target-with-key
+                       targets "make: help"))
+                     "Show this help"))
+      (dolist (target targets)
+        (should (equal (compile-targets-target-directory target)
+                       default-directory))
+        (should (eq (compile-targets-target-provider target) 'make))))))
+
+(ert-deftest compile-targets-make-reads-the-makefile-make-would-read ()
+  "`GNUmakefile' wins over `Makefile', as it does for make itself."
+  (compile-targets-test--with-temp-project
+      (("GNUmakefile" . "gnu: ## From GNUmakefile\n\t@true\n")
+       ("Makefile" . "plain: ## From Makefile\n\t@true\n"))
+    (should (equal (compile-targets-test--keys
+                    (compile-targets-make--targets default-directory))
+                   '("make: gnu")))))
+
+(ert-deftest compile-targets-make-offers-nothing-without-a-makefile ()
+  "A directory with none of the marker names contributes no targets."
+  (compile-targets-test--with-temp-project
+      (("notes.txt" . ""))
+    (should-not (compile-targets-make--targets default-directory))))
+
 ;;; The providers together
 
 (ert-deftest compile-targets-discover-combines-the-bundled-providers ()
@@ -800,9 +914,10 @@ markers, the registration and the per-provider directory choice."
       ((".git/HEAD" . "ref: refs/heads/main\n")
        ("flake.nix" . "{}\n")
        ("prog/taskfile.dist.yaml" . "version: '3'\n")
+       ("prog/Makefile" . "check: ## Check the program\n\t@true\n")
        ("prog/deep/notes.txt" . ""))
     (compile-targets-test--write-pre-commit-config)
-    (let ((compile-targets-enabled-providers '(nix pre-commit go-task)))
+    (let ((compile-targets-enabled-providers '(nix pre-commit go-task make)))
       (cl-letf (((symbol-function 'executable-find)
                  (lambda (&rest _) "/bin/tool"))
                 ((symbol-function 'compile-targets--process-output)

@@ -21,9 +21,9 @@
 ;;
 ;; Targets come from "providers": see `compile-targets-provider' and
 ;; DESIGN.md for the protocol.  The bundled providers live in
-;; `compile-targets-nix', `compile-targets-pre-commit' and
-;; `compile-targets-go-task', and are loaded on demand when
-;; `compile-targets-enabled-providers' is consulted.
+;; `compile-targets-nix', `compile-targets-pre-commit',
+;; `compile-targets-go-task' and `compile-targets-make', and are loaded
+;; on demand when `compile-targets-enabled-providers' is consulted.
 ;;
 ;; The entry points are `compile-targets-run' and
 ;; `compile-targets-rerun-last'.  Targets are executed through `compile'
@@ -106,7 +106,7 @@ those project solutions works without configuration."
 Populated by `compile-targets-register-provider'; do not set it by
 hand.")
 
-(defcustom compile-targets-enabled-providers '(nix pre-commit go-task)
+(defcustom compile-targets-enabled-providers '(nix pre-commit go-task make)
   "Providers consulted by `compile-targets-discover', in order.
 Each entry is a provider symbol.
 If no provider is registered for a symbol yet, its file

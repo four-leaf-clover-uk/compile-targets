@@ -73,7 +73,7 @@ Location and workflow:
 | — | Repository creation and worktree setup | **done** |
 | P1 | Core: process helper, marker walker, real discovery, run/rerun | **done** |
 | P2 | Providers: `nix`, `pre-commit`, `go-task` | **done** |
-| P3 | `make` provider, `compile-targets-list` buffer, Embark integration | next |
+| P3 | `make` provider, `compile-targets-list` buffer, Embark integration | `make` done; list buffer and Embark next |
 | P3 | `make` provider, `compile-targets-list` buffer, Embark integration | not started |
 | P4 | CI workflow, MELPA submission, ECA skills | not started |
 
@@ -192,6 +192,7 @@ data:
 | `nix` | `nix flake show --json`, parsed with `json-parse-string` (hash-table mode) | `flake check`, `build .#<package>`, `run .#<app>`, `develop .#<name> --command true`, `build .#checks.<system>.<name>`, `build .#nixosConfigurations.<name>.config.system.build.toplevel`, `build .#homeConfigurations.<name>.activationPackage` | one call, plus one `nix eval --apply builtins.attrNames` when the flake has a `homeConfigurations` output |
 | `pre-commit` | `.pre-commit-config.yaml` via optional `yaml.el`, else a line-based scan of `hooks:` blocks | `run`, `run --all-files`, one per hook id | none: no subprocess |
 | `go-task` | `task --list-all --json`, else the `task --list-all` text | one per task, aliases in `:metadata` | one call |
+| `make` | the Makefile itself, read as text | one per rule target, `## comment` as description | none: no subprocess |
 
 Two behaviours worth knowing, both recorded in `DESIGN.md`:
 
@@ -202,7 +203,11 @@ Two behaviours worth knowing, both recorded in `DESIGN.md`:
   builtins.attrNames` for them. Verified against a real flake with
   `nixosConfigurations` and `homeConfigurations` outputs.
 
-Tests: `test/compile-targets-test.el`, 38 `ert-deftest`s. Besides the
+`make` reads the Makefile instead of running `make -qp`, so targets that
+make would only produce after evaluating `include`/`$(eval)`/`ifeq` are
+missing or doubled; `DESIGN.md` §9 records exactly which.
+
+Tests: `test/compile-targets-test.el`, 42 `ert-deftest`s. Besides the
 P0 coverage (command quoting, registry replace/available filtering,
 provider self-registration, the reader, annotations, project root
 detection) they cover the process helper (output, non-zero exit status,
@@ -213,9 +218,10 @@ root means start directory only, start directory follows
 that signals, a target whose `:directory` was left nil, sorting), each
 provider (parsing from a captured fixture, the directory its targets
 run in, the generated command string, nix's fallbacks, go-task's text
-fallback, pre-commit's optional-`yaml.el` path) and execution (command
-string, directory, `compile-history`, `compile-targets--last-target`,
-re-run reuses the directory, re-run before anything has run).
+fallback, pre-commit's optional-`yaml.el` path, which makefile shape
+wins) and execution (command string, directory, `compile-history`,
+`compile-targets--last-target`, re-run reuses the directory, re-run
+before anything has run).
 
 Fixtures use `compile-targets-test--with-temp-project` (dotted-pair
 alist, quoted internally) and `compile-targets-test--with-process-output`
@@ -228,25 +234,21 @@ Not created yet: `compile-targets-embark.el`, the
 `.github/workflows/`, `CHANGELOG`.
 
 Not created yet: `compile-targets-embark.el`, the
-`compile-targets-list` buffer, a `make` provider, ECA skills,
-`.github/workflows/`, `CHANGELOG`.
+`compile-targets-list` buffer, ECA skills, `.github/workflows/`,
+`CHANGELOG`.
 
-## Next up (P3)
+## Next up (P3, continued)
 
-P2 is done and verified. P3 is the rest of the target set:
+The `make` provider landed. What remains of P3:
 
-1. `compile-targets-make.el`: a `make` provider. GNU Make has no
-   listing subcommand, so targets come from parsing `Makefile` rules
-   (`.PHONY`, `target:`, `##` comments for descriptions) — a local
-   file read, no subprocess, and `make -qp` is deliberately not used.
-2. `compile-targets-list.el` / `compile-targets-list`: a
+1. `compile-targets-list.el` / `compile-targets-list`: a
    `tabulated-list-mode` buffer over the discovered targets (browse,
    refresh, run), which is also what `embark-export` produces.
-3. Embark: the target type with actions recorded in `DESIGN.md` §7
+2. Embark: the target type with actions recorded in `DESIGN.md` §7
    (`RET` run, `i` insert, `w` copy, `d` dired, `D` describe), plus
    `embark-target-finders` support so a candidate resolves back to its
    `compile-targets-target`, with the session alist as fallback.
-4. Then P4: CI workflow, MELPA submission, ECA skills.
+3. Then P4: CI workflow, MELPA submission, ECA skills.
 
 ## Answering the P2 questions (now settled)
 
@@ -286,6 +288,19 @@ they are garbage-collectable. Use the dev shell.
 
 ## Findings worth keeping
 
+- **`make -qp` is not a target-listing interface.** On GNU Make 4.4.1 a
+  40-line Makefile produced 1623 lines of database, in which a naive
+  `^[^#\t].*:` filter yields 199 "targets": 82 dot-targets, ~85 pattern
+  rules, and `MAKE_COMMAND := make` / `SHELL_RAN := yes` (assignments,
+  because `:=` contains a colon). It also *runs* `$(shell touch …)` at
+  parse time, exits 2 as soon as a prerequisite file is missing, and
+  keeps no comments, so the `##` descriptions are lost. The provider
+  reads the Makefile instead.
+- **A make assignment is "reaches `=` without passing a colon"**, which
+  is the only reliable way to tell `PATH = /bin:/usr/bin` from the rule
+  `build: deps`; a regexp that lists the operators must try `::=`
+  before `:=`, and recipe lines have to be dropped before any of it,
+  because they may contain `target: text` of their own.
 - **`package-lint` forbids `eval-after-load`/`with-eval-after-load`** in
   packages ("for use in configurations"). The Marginalia integration is
   therefore a load-time optional `(require 'marginalia nil t)` plus the
@@ -364,6 +379,7 @@ they are garbage-collectable. Use the dev shell.
 | Embark integration | planned for P3, action set recorded in `DESIGN.md` §7 |
 | Marginalia annotations | done: `compile-target` category, cycle order recorded |
 | pre-commit / nix flake / go-task targets | done: discoverable and runnable (P2) |
+| Make targets | done: `make` provider, reading the Makefile (P3) |
 | Tools that walk up vs. current dir only | solved by the directory invariant (`DESIGN.md` §6) |
 | Extensible target system | provider structs + registry + declarative markers |
 | Own `flake.nix` with overlay + pre-commit | done |
@@ -426,7 +442,7 @@ Last run in this repository, after P2:
 | Checks | `nix flake check` (tests, package-lint, byte-compile, hooks) | pass, "all checks passed" |
 | Version | `nix eval .#packages.x86_64-linux.default.version` | `0.1.0`, read from the package header |
 | Hooks | `nix build .#checks.…pre-commit` | pass (nixfmt, statix, deadnix, typos, package-lint, ert, hygiene) |
-| ERT | 38/38 | pass |
+| ERT | 42/42 | pass |
 | Byte-compile | `byte-compile-error-on-warn` on the four package files | pass |
 | package-lint | main file only (providers covered by byte-compile) | pass |
 | Task file | `task check` (compile + lint + test) | pass |
@@ -439,6 +455,7 @@ Manual checks against the real tools (no fixtures) after P2:
 | nix provider on a fixture flake with configurations | same, on a flake with `nixosConfigurations` and `homeConfigurations` | both offered with the right installables; the `nix eval` fallback fired |
 | go-task provider | `compile-targets-go-task--targets` on this repository and on a fixture Taskfile | real tasks with descriptions; `label:` ignored in favour of the runnable name |
 | pre-commit provider | `compile-targets-pre-commit--targets` on a fixture config, with and without `yaml.el` on the load path | same ids both ways, names only with `yaml.el` |
+| make provider | `compile-targets-make--targets` on two hand-written Makefiles (GNU Make 4.4.1) | exactly the rule targets, `##` descriptions kept; assignments, dot-targets, patterns, template bodies and recipe text all rejected; both `ifeq` branches listed |
 
 ## Exit criteria for deleting this file
 

@@ -142,6 +142,7 @@ directories (`nix`, `task`) or only looks at the current one
 | `nix` | `flake.nix` | `nix flake check`, `nix build .#<package>`, `nix run .#<app>`, `nix develop .#<name> --command true`, `nix build .#checks.<system>.<name>`, `nixosConfigurations.<name>`, `homeConfigurations.<name>` |
 | `pre-commit` | `.pre-commit-config.yaml` | `pre-commit run --all-files`, `pre-commit run` (staged), one target per hook |
 | `go-task` | `Taskfile.yml`, `Taskfile.yaml`, `taskfile.yml`, `taskfile.yaml`, and their `.dist` forms | one target per task, including `namespace:task` |
+| `make` | `GNUmakefile`, `Makefile`, `makefile` | one target per rule, described by its `## comment` |
 
 `nix flake check` is offered even when the flake cannot be evaluated,
 because that is exactly when you want to run it. The `nix` provider
@@ -149,8 +150,15 @@ costs one `nix flake show --json` per invocation, plus one quick
 `nix eval` when the flake has a `homeConfigurations` output — nix
 cannot describe home-manager configurations itself. `go-task` runs
 `task --list-all --json`, so undocumented tasks are offered too, and
-`pre-commit` runs nothing at discovery time: hook ids are read from the
-configuration file.
+`make` and `pre-commit` run nothing at discovery time: make targets and
+hook ids are read from the files themselves.
+
+Two things the `make` provider deliberately does not see, because it
+reads the Makefile instead of running `make -qp` (which would execute
+`$(shell …)` functions at discovery time and loses the `##` comments):
+targets that exist only after evaluation — from `include`d makefiles or
+`$(eval $(call …))` templates — and which branch of a conditional
+applies, so both branches of an `ifeq` are offered.
 
 Enable or disable providers with:
 

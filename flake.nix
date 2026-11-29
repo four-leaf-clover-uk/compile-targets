@@ -59,6 +59,7 @@
         "compile-targets-nix.el"
         "compile-targets-pre-commit.el"
         "compile-targets-go-task.el"
+        "compile-targets-make.el"
       ];
     in
     flake-parts.lib.mkFlake { inherit inputs; } {

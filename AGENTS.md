@@ -36,6 +36,7 @@ NixOS/home-manager configuration.
 | `compile-targets-nix.el` | `nix` provider (flake outputs) |
 | `compile-targets-pre-commit.el` | `pre-commit` provider |
 | `compile-targets-go-task.el` | `go-task` provider |
+| `compile-targets-make.el` | `make` provider |
 | `test/compile-targets-test.el` | ERT suite |
 | `flake.nix` | Package build, overlay, checks, dev shell, pre-commit hooks |
 | `taskfile.dist.yaml` | Developer tasks (`go-task`; there is deliberately no Makefile) |

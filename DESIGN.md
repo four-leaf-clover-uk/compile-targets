@@ -419,6 +419,14 @@ Two deliberate details:
   single untyped entry instead of listing the configurations. Those
   names come from one extra `nix eval --apply builtins.attrNames`,
   which forces names only, and only when the output is present.
+- **Make targets are read, not evaluated.** Targets that exist only
+  after make has expanded its input are invisible: rules from
+  `include`d makefiles, rules built by `$(eval $(call …))` templates,
+  and the branch of a conditional that would not apply (both branches
+  are offered). Pattern rules (`%.o: %.c`) and dot-targets are skipped
+  on purpose, since neither can be run by name. The alternative,
+  `make -qp`, executes `$(shell …)` during discovery and keeps no
+  comments; see the decision log.
 
 ## 10. Testing strategy
 
@@ -458,6 +466,7 @@ whatever nixpkgs currently defaults to.
 | Nix outputs offered | `packages`, `apps`, `devShells`, `checks`, `nixosConfigurations`, `homeConfigurations` | `formatter` and `overlays` too (`nix fmt` is one keystroke, an overlay is not runnable), `legacyPackages` (a re-exported nixpkgs would flood the list) |
 | pre-commit hook source | `.pre-commit-config.yaml` via optional `yaml.el`, line scan otherwise | asking `pre-commit` at discovery time (no such subcommand); a hard `yaml` dependency |
 | go-task listing | `task --list-all --json`, text fallback | `task --list` (hides undocumented tasks), reading the Taskfile (YAML, includes, templating: reimplementing go-task) |
+| Make source | the Makefile, read as text | `make -qp` (runs `$(shell …)` at discovery time, exits non-zero when a prerequisite is missing, prints a debugging dump — 1623 lines for a 40-line Makefile — and keeps no comments, so no descriptions) |
 | Argv quoting | narrow quoter over `shell-quote-argument` | raw `shell-quote-argument` (escapes `#` and `:`, noisy annotations) |
 | Repository location | its own repository, `github.com/four-leaf-clover-uk/compile-targets` | vendoring the package inside a configuration repo |
 | Developer task file | `taskfile.dist.yaml`, with a git-ignored `taskfile.yaml` for personal overrides | `Taskfile.yml` (upstream default, no local-override story); a `Makefile` |
