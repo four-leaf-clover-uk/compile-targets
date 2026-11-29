@@ -54,7 +54,7 @@ flowchart TD
     C -->|nix| D["markers: flake.nix"]
     C -->|pre-commit| E["markers: .pre-commit-config.yaml"]
     C -->|go-task| F["markers: Taskfile.*"]
-    D --> G["marker walk<br/>(ancestors + project tree)"]
+    D --> G["marker walk<br/>(up to the project root)"]
     E --> G
     F --> G
     G --> H["provider discover<br/>(tool invocation or file parse)"]
@@ -146,16 +146,45 @@ Users control participation with `compile-targets-enabled-providers`
 
 ## 4. Discovery: which directories get asked
 
-Discovery starts from `default-directory` and considers two scopes:
+Discovery answers one question per provider: *which copy of this
+tool's configuration applies to where I am?* The answer is the nearest
+one, found by walking up.
 
-- the **ancestor chain** — `locate-dominating-file` upwards, so a
-  target is found even when you are deep inside a flake or a subproject;
-- the **project tree** — bounded walk of `project-root` for further
-  marker files (gitignore-aware via `project-files` when a project
-  backend exists), so a monorepo's five Taskfiles all show up.
+The walk starts at the current buffer's file directory when there is
+one, and at `default-directory` otherwise (a magit status buffer, a
+compilation buffer), so the answer follows the file you are editing
+rather than the frame's idea of a directory.
 
-Both scopes feed the same dedupe by `(provider . directory)`, so the
-ancestor that is also inside the project is discovered once.
+From there it walks upwards and stops at the **first** directory
+holding one of the provider's marker files, so a `Taskfile.yaml` beside
+you shadows the one at the repository root. It never walks past the
+project root: a `flake.nix` above the repository is not yours to offer.
+With no project root there is nothing above to claim either, so the
+start directory is the whole scope — a plain directory is searched
+itself and nothing else.
+
+Providers answer independently, and that is the point:
+
+```text
+repo/
+├── flake.nix              nix: from anywhere in repo
+├── taskfile.yaml          go-task: from repo root
+├── prog1/
+│   ├── taskfile.yaml      go-task: from prog1 or below
+│   └── subprog1/
+│       └── taskfile.yaml  go-task: from subprog1 only
+└── prog2/
+    └── taskfile.yaml      go-task: from prog2 or below
+```
+
+Run from `prog1/subprog1`, that is the repository's flake outputs plus
+`subprog1`'s tasks; `prog1`'s and the root's Taskfiles are shadowed, and
+nothing from `prog2` appears from anywhere except `prog2` itself.
+
+Collecting *every* marker in the project was the obvious alternative
+and is deliberately not done: it answers "what can be built here",
+which is a different question from "what applies to me here", and it
+dissolves the precedence that makes the nearest file the right one.
 
 The marker file, not the tool's own up-tree search, is what defines
 scope. That is the whole trick behind the next section.
@@ -172,8 +201,11 @@ indirection for the project root:
 
 The default resolves, in order: `project-current` (project.el), then
 `vc-root-dir` (plain VC), then `locate-dominating-file ".git"`, and
-finally falls back to `default-directory`. Because it is one function,
-supporting other project solutions is a defcustom, not a fork:
+returns nil when the directory belongs to no project — which is not a
+failure, it just makes the start directory the whole scope, as
+[§4](#4-discovery-which-directories-get-asked) describes. Because it is
+one function, supporting other project solutions is a defcustom, not a
+fork:
 
 ```elisp
 ;; projectile
@@ -181,8 +213,9 @@ supporting other project solutions is a defcustom, not a fork:
       (lambda (&optional dir) (projectile-project-root dir)))
 ```
 
-Everything still works with no project at all — the ancestor chain and
-`default-directory` remain valid scopes.
+Everything still works with no project at all: the walk then runs from
+the current file's directory up to the filesystem root, and the marker
+file still pins the directory the target runs in.
 
 ## 6. The directory invariant
 
@@ -204,9 +237,10 @@ to it. Consequences:
   there or from `src/deep/nested`;
 - `make check` runs at the `Makefile`'s directory, which is the only
   place it could have worked;
-- a monorepo's per-package Taskfiles are all discoverable, each
-  running in its own directory, even though `task` itself would only
-  have found the one above you.
+- a `flake.nix` at the repository root and a `Taskfile.yml` in a parent
+  directory both apply to a file deep in the tree, each running in its
+  own directory; discovery picks the nearest marker *per provider*, so
+  one does not shadow the other.
 
 Up-tree tools and current-dir-only tools therefore behave identically
 from the user's side, and adding a provider never requires classifying
@@ -218,12 +252,9 @@ flowchart LR
       R["flake.nix<br/>(project root)"] --> S["sub/<br/>Taskfile.yml"]
       S --> T["sub/deep/<br/>Makefile"]
     end
-    B["buffer in sub/deep"] -->|ancestors| R
-    B -->|ancestors| S
-    B -->|project tree| T
-    R --> R2["nix: build .#x<br/>dir = root"]
-    S --> S2["task: test<br/>dir = sub"]
-    T --> T2["make: check<br/>dir = sub/deep"]
+    B["buffer in sub/deep"] -->|nearest marker: T| Make["make: check<br/>dir = sub/deep"]
+    B -->|nearest marker: S| Task["task: test<br/>dir = sub"]
+    B -->|nearest marker: R| Nix["nix: build .#x<br/>dir = root"]
 ```
 
 ## 7. Presentation
@@ -370,9 +401,15 @@ Two deliberate details:
   `accept-process-output` with a timeout is used from the start so
   discovery is interruptible and remote-aware, and so async is a later
   change of scheduling rather than of plumbing.
-- **Remote (TRAMP).** Discovery and execution go through
-  `process-file`-class calls, so they respect `default-directory` on a
-  remote host; the tool still has to exist there.
+- **One configuration per provider.** Because the nearest marker wins, a
+  repository holding several Taskfiles offers only the one that applies
+  to where you are; to see another subproject's tasks, invoke discovery
+  from inside that subproject. This is the deliberate trade behind
+  [§4](#4-discovery-which-directories-get-asked), not an oversight.
+- **Remote (TRAMP).** Discovery goes through `make-process` with
+  `:file-handler`, and execution through `compile`, so both respect
+  `default-directory` on a remote host; the tool still has to exist
+  there.
 
 ## 10. Testing strategy
 
@@ -402,6 +439,8 @@ whatever nixpkgs currently defaults to.
 | Target identity | string key `"provider: name"` | bare names (collide), integer ids (opaque in history) |
 | Provider protocol | struct registry, declarative markers | generics per tool, hardcoded `pcase` dispatch |
 | Discovery scope | marker file defines the run directory | per-tool up-tree classification |
+| Which directory is asked | the nearest marker per provider, walking up, bounded by the project root; the start directory only when there is no project | a project-wide scan of every marker (answers "what can be built here", with no precedence); unbounded `locate-dominating-file` (picks up a flake above the repository, or in `$HOME` for a plain directory) |
+| Discovery start | the current buffer's file directory, else `default-directory` | always `default-directory` (wrong for a buffer whose directory is not where its file lives) |
 | Ordering | alphabetical, user-controlled | `:group-function` grouping, provider-grouped sections |
 | Caching | none (fresh every run) | TTL cache, disk cache, async refresh |
 | Nix source | `nix flake show --json` | `nix eval ... attrNames` (faster, no descriptions) |

@@ -12,9 +12,9 @@ M-x compile-targets-run
 ;; task: test                Run the test suite
 ```
 
-> **Status: pre-alpha skeleton (P0).** The data model, provider
-> registry, presentation and packaging are in place; discovery and
-> running are stubs and the providers do not report targets yet. See
+> **Status: pre-alpha (P1).** Discovery, execution and the packaging are
+> in place and tested; the three bundled providers are still stubs, so
+> `compile-targets-run` reports no targets until P2 lands. See
 > [`PROGRESS.md`](PROGRESS.md) for exactly what works today.
 
 ## Why not a menu?
@@ -96,11 +96,43 @@ suggestion for the project-scoped binding.
 
 | Command | Purpose |
 | --- | --- |
-| `M-x compile-targets-run` | Discover targets from `default-directory` and run one |
+| `M-x compile-targets-run` | Discover targets for the current file and run one |
 | `M-x compile-targets-rerun-last` | Re-run the last target in its original directory |
 
 With a prefix argument (`C-u`), targets are rediscovered — there is no
 cache, so this is only meaningful once an opt-in cache exists.
+
+## Where targets come from
+
+Discovery is local to where you are: the list describes what applies to
+the current file, not everything the repository contains. For each
+provider, `compile-targets` walks up from the directory of the file you
+are editing (or `default-directory` when the buffer visits no file,
+such as a Magit status buffer) and asks about the **nearest** directory
+holding that provider's marker file. The walk stops at the project
+root, so a `flake.nix` above the repository is never offered, and a
+directory that belongs to no project is searched itself and nothing
+else.
+
+```text
+repo/
+├── flake.nix              nix: applies anywhere in the repo
+├── taskfile.yaml          task: applies at the repo root
+├── prog1/
+│   └── taskfile.yaml      task: applies in prog1 and below
+└── prog2/
+    └── taskfile.yaml      task: applies in prog2 and below
+```
+
+From a file in `prog1` you get the repository's flake outputs and
+`prog1`'s tasks; from `prog2`, those flake outputs and `prog2`'s tasks.
+A Taskfile beside you shadows the ones above it, which is the same
+precedence the tools themselves apply.
+
+Each target then runs in the directory its marker file was found in, so
+it makes no difference whether the underlying tool searches parent
+directories (`nix`, `task`) or only looks at the current one
+(`pre-commit`, `make`).
 
 ## Bundled providers
 
@@ -109,11 +141,6 @@ cache, so this is only meaningful once an opt-in cache exists.
 | `nix` | `flake.nix` | `nix flake check`, `nix build .#<package>`, `nix run .#<app>`, `nix build .#checks.<system>.<name>`, `nixosConfigurations.<name>`, `homeConfigurations.<name>` |
 | `pre-commit` | `.pre-commit-config.yaml` | `pre-commit run --all-files`, `pre-commit run` (staged), one target per hook |
 | `go-task` | `Taskfile.yml`, `Taskfile.yaml`, `taskfile.yml`, `taskfile.yaml`, and their `.dist` forms | one target per task, including `namespace:task` |
-
-Each target runs in the directory of the file it was discovered from,
-so it makes no difference whether the underlying tool searches parent
-directories (`nix`, `task`) or only looks at the current one
-(`pre-commit`, `make`).
 
 Enable or disable providers with:
 

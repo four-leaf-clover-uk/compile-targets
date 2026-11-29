@@ -34,9 +34,15 @@
 ;; completion category maps to `compile-targets-annotate', and
 ;; `marginalia-cycle' can additionally show the raw shell command.
 ;;
-;; This is the P0 skeleton: data model, provider registry, presentation
-;; and the reader work; discovery and execution are not implemented
-;; yet.  See PROGRESS.md.
+;; Discovery asks each enabled provider about the directories its
+;; marker files were found in: it walks up from the directory of the
+;; current file (or `default-directory') to the project root, nearest
+;; first, and stops there.  The directory holding the marker is the
+;; directory the target runs in, which is what makes up-tree tools
+;; (`nix', `task') and current-directory tools (`pre-commit', `make')
+;; behave the same from here.
+;;
+;; See PROGRESS.md for what is implemented today.
 
 ;;; Code:
 
@@ -114,7 +120,9 @@ It is called with one argument, the directory to inspect, and should
 return that directory's project root, or nil when there is none.
 The default understands `project.el', plain VC and a `.git' directory;
 setting this is how other project solutions are supported, e.g.
-`projectile-project-root'."
+`projectile-project-root'.  A nil root is not a failure: discovery
+then looks in the start directory only, because there is no project
+above it to claim."
   :type 'function)
 
 (defun compile-targets-register-provider (name &rest args)
@@ -262,18 +270,170 @@ which is the reason this exists instead of plain `recompile'."
     (user-error "No compile target has been run yet"))
   (compile-targets--execute compile-targets--last-target))
 
+;;; Processes
+
+(defcustom compile-targets-process-timeout 10
+  "Seconds to wait for a discovery helper process before giving up.
+Discovery runs commands such as `nix flake show --json'; this keeps a
+slow or wedged one from hanging `compile-targets-run'."
+  :type 'number)
+
+(defun compile-targets--process-output (program args &optional directory)
+  "Run PROGRAM with ARGS in DIRECTORY and return its exit code and output.
+The value is a cons cell of the exit code and the command's standard
+output as a string, or nil when PROGRAM could not be started, was
+killed, or ran longer than `compile-targets-process-timeout'.
+Standard error is discarded, so the output can be parsed.
+
+DIRECTORY defaults to `default-directory' and may be remote.  This is
+the only place in the package that starts a process, which is what
+makes provider discovery testable without running the real tools."
+  (let* ((default-directory
+          (file-name-as-directory
+           (expand-file-name (or directory default-directory))))
+         (buffer (generate-new-buffer " *compile-targets-process*"))
+         ;; `make-process' mixes standard error into standard output
+         ;; unless it is given somewhere else to put it; warnings from
+         ;; the tools would break JSON and YAML parsing.
+         (errors (generate-new-buffer " *compile-targets-process-errors*"))
+         (deadline (+ (float-time) compile-targets-process-timeout))
+         (process (condition-case nil
+                      (make-process :name "compile-targets"
+                                    :buffer buffer
+                                    :stderr errors
+                                    :command (cons program args)
+                                    :connection-type 'pipe
+                                    ;; The default sentinel inserts its
+                                    ;; status line into the buffer, which
+                                    ;; would end up in the parsed output.
+                                    :sentinel #'ignore
+                                    :noquery t
+                                    :file-handler t)
+                    (file-error nil)))
+         result)
+    (unwind-protect
+        (when process
+          (while (and (process-live-p process) (< (float-time) deadline))
+            (accept-process-output
+             process (max 0.01 (min 0.1 (- deadline (float-time))))))
+          (if (process-live-p process)
+              (delete-process process)
+            ;; Collect output that was still in flight when it exited.
+            (accept-process-output process 0.01)
+            (setq result (cons (process-exit-status process)
+                               (with-current-buffer buffer
+                                 (buffer-string))))))
+      (kill-buffer buffer)
+      (kill-buffer errors))
+    result))
+
 ;;; Discovery
 
-(defun compile-targets-discover (&optional directory)
-  "Return compile targets discoverable from DIRECTORY.
-DIRECTORY defaults to `default-directory'.
+(defun compile-targets--start-directory (&optional directory)
+  "Return the directory discovery should start from.
+DIRECTORY wins when it is given.  Otherwise this is the directory of
+the current buffer's file, so that discovery follows the file being
+edited, and `default-directory' for buffers that visit no file -- a
+magit status buffer or a compilation buffer -- where it is already the
+project root."
+  (file-name-as-directory
+   (expand-file-name
+    (or directory
+        (when-let* ((file (buffer-file-name)))
+          (file-name-directory file))
+        default-directory))))
 
-Not implemented yet: the marker walk and the provider dispatch land in
-P1, so this currently returns nil.  See PROGRESS.md."
-  (let ((dir (file-name-as-directory
-              (expand-file-name (or directory default-directory)))))
-    (ignore dir)
-    nil))
+(defun compile-targets--at-or-below-p (directory root)
+  "Return non-nil when DIRECTORY is ROOT or a subdirectory of it.
+The comparison is textual and assumes both names are absolute, which
+keeps it cheap enough to run on every invocation; a project function
+that returns an unrelated root therefore gets no bound."
+  (string-prefix-p (file-name-as-directory (expand-file-name root))
+                   (file-name-as-directory (expand-file-name directory))))
+
+(defun compile-targets--marker-directory (directory root markers)
+  "Return the nearest directory holding any of MARKERS.
+The search starts at DIRECTORY and walks up until it finds one, so the
+closest marker wins: a Taskfile beside you shadows the ones above it.
+ROOT bounds the walk and is included when the walk reaches it, so a
+marker at the project root is found from a file deep inside it.
+
+Without a project root there is nothing above to claim: the start
+directory is the whole scope, and a marker further up does not apply.
+A ROOT that is not an ancestor of DIRECTORY is treated the same way.
+
+Returns an absolute directory name with a trailing slash, or nil when
+no directory in scope holds one of MARKERS."
+  (let* ((start (file-name-as-directory (expand-file-name directory)))
+         (root (and root (file-name-as-directory (expand-file-name root))))
+         (root (if (and root (compile-targets--at-or-below-p start root))
+                   root
+                 start))
+         (dir start)
+         result)
+    (while (and dir (not result))
+      (when (--any? (file-exists-p (expand-file-name it dir)) markers)
+        (setq result dir))
+      (setq dir (unless (equal dir root)
+                  (file-name-parent-directory dir))))
+    result))
+
+(defun compile-targets--discover-in (directory provider)
+  "Return PROVIDER's targets for DIRECTORY, tolerating failures.
+A provider that signals contributes no targets instead of breaking the
+whole discovery, and a target that leaves its directory nil is pinned
+to DIRECTORY, because a target with no directory could run anywhere."
+  (condition-case err
+      (let ((targets (seq-filter
+                      #'compile-targets-target-p
+                      (funcall (compile-targets-provider-discover provider)
+                               directory))))
+        ;; Providers may leave gaps in what they return, and a target
+        ;; with no directory could run anywhere, so it is pinned here.
+        (dolist (target targets)
+          (unless (compile-targets-target-directory target)
+            (setf (compile-targets-target-directory target) directory)))
+        targets)
+    (error
+     (message "compile-targets: %s provider failed in %s: %s"
+              (compile-targets-provider-name provider)
+              directory
+              (error-message-string err))
+     nil)))
+
+(defun compile-targets--provider-targets (directory root provider)
+  "Return PROVIDER's targets for the nearest directory holding its markers.
+ROOT bounds the walk up from DIRECTORY.  Only that one directory is
+asked, so per provider you get the targets of where you are rather
+than every copy in the repository.  Providers that declare no markers
+take over discovery entirely and are asked about DIRECTORY itself."
+  (when (compile-targets-provider-discover provider)
+    (let ((markers (compile-targets-provider-markers provider)))
+      (if (null markers)
+          (compile-targets--discover-in directory provider)
+        (when-let* ((marker-directory
+                     (compile-targets--marker-directory directory root markers)))
+          (compile-targets--discover-in marker-directory provider))))))
+
+(defun compile-targets-discover (&optional directory)
+  "Return the compile targets discoverable from DIRECTORY.
+DIRECTORY defaults to the directory of the current buffer's file when
+it has one, and to `default-directory' otherwise.
+
+Each enabled provider is asked about the nearest directory at or below
+the project root that holds one of its marker files, so the answer
+describes where you are rather than everything the repository
+contains.  Providers that are not installed contribute nothing, and
+the targets come back sorted by `key', which is also the completion
+candidate."
+  (let* ((dir (compile-targets--start-directory directory))
+         (root (funcall compile-targets-project-root-function dir))
+         (targets (--mapcat (compile-targets--provider-targets dir root it)
+                            (compile-targets--enabled-providers))))
+    (sort targets
+          (lambda (a b)
+            (string< (compile-targets-target-key a)
+                     (compile-targets-target-key b))))))
 
 ;;; Marginalia
 

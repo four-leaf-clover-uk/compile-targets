@@ -7,10 +7,9 @@
 > [`README.md`](README.md), and agent conventions in
 > [`AGENTS.md`](AGENTS.md).
 
-Last updated: P0 reviewed on 2026-11-29 and the review findings landed
-(standalone-repo cleanups: `taskfile.dist.yaml`, generated pre-commit
-config untracked, `flake.nix` de-duplicated, plain-text diagram copies
-dropped).
+Last updated: P1 done and verified on 2026-11-29. The discovery rule was
+refined while P1 was being built — see "Discovery scope" below — and
+`DESIGN.md`, `README.md` and the core all follow the refined rule.
 
 ## Start here
 
@@ -33,20 +32,24 @@ Location and workflow:
 - `main` holds only the repository skeleton (license, ignore rules);
   the package lands through a pull request from `compile-targets`.
 
-> **P0 has been reviewed (2026-11-29) and its findings landed.** P1 may
-> start next; check the "Review round 1" section below for what the
-> review changed, so it is not undone.
+> **P0 has been reviewed (2026-11-29) and P1 is complete.** P1's
+> discovery rule was refined while it was being built: upwards only,
+> nearest marker per provider, bounded by the project root. `DESIGN.md`
+> §4, `README.md` and the code follow the refined version — read
+> "Discovery scope" below before changing any of it.
 
 ## Working tree state
 
 - `main`: one commit (`Initial commit`) containing `LICENSE` and
   `.gitignore`. Nothing else.
-- `compile-targets`: one commit on top of `main`
-  (`Add compile-targets package`) containing the whole package, plus the
-  uncommitted review changes described below.
-- Verified in this repository: `nix flake check` (checks + every hook),
-  `nix develop --command task check` (byte-compile, package-lint, ERT
-  10/10).
+- `compile-targets`: three commits on top of `main` — `Add
+  compile-targets package` (the P0 package), `Land the P0 review
+  findings`, and `Implement target discovery and the process helper`
+  (P1). The working tree is otherwise clean; `.eca/` is untracked
+  editor configuration and not part of the package.
+- Verified in this repository: `nix flake check` (checks + every hook)
+  and `task check` in the dev shell (byte-compile, package-lint, ERT
+  24/24).
 - `.pre-commit-config.yaml` is **generated** by `git-hooks.nix` when the
   dev shell loads (headed `DO NOT MODIFY`) as a store symlink, and is
   git-ignored rather than committed: the file is machine-specific and
@@ -66,8 +69,8 @@ Location and workflow:
 | --- | --- | --- |
 | P0 | Skeleton: docs, packaging, flake, `taskfile.dist.yaml`, Nix wiring, ERT harness | **done** |
 | — | Repository creation and worktree setup | **done** |
-| P1 | Core: process helper, marker walker, real discovery, run/rerun | next |
-| P2 | Providers: `nix`, `pre-commit`, `go-task` | not started |
+| P1 | Core: process helper, marker walker, real discovery, run/rerun | **done** |
+| P2 | Providers: `nix`, `pre-commit`, `go-task` | next |
 | P3 | `make` provider, `compile-targets-list` buffer, Embark integration | not started |
 | P4 | CI workflow, MELPA submission, ECA skills | not started |
 
@@ -94,6 +97,37 @@ Recorded so a later session does not "tidy" these back:
 - **`load-prefer-newer` in the test runner**: `emacs -L .` prefers a
   stale `.elc` over an edited `.el`, which made a real test failure look
   like a code bug during this review.
+
+## Discovery scope: the rule P1 implements
+
+Refined during P1, after the P0 docs had described a project-wide scan.
+`DESIGN.md` §4 and the decision log carry the durable version; this is
+the short form, because it is the thing most likely to be "tidied" back
+into something else:
+
+- **Upwards only.** Each provider is asked about exactly one directory:
+  the nearest ancestor of the start directory holding one of that
+  provider's marker files. There is no project-tree walk, no
+  `project-files` listing, no pruning list and no walk depth/limit
+  defcustoms — all of that was drafted and then deleted.
+- **Bounded by the project root.** The walk stops at the project root,
+  so a `flake.nix` above the repository is not offered. With no project
+  root the start directory is the whole scope: a plain directory is
+  searched itself and nothing else, so `$HOME/flake.nix` cannot leak
+  into it.
+- **Start directory.** The current buffer's file directory when it has
+  one, `default-directory` otherwise (Magit status, compilation and
+  other non-file buffers). Not the frame's directory and not the
+  project root.
+- **Nearest wins, per provider.** `flake.nix` at the root and a
+  `Taskfile.yaml` in a parent directory both apply; between two
+  Taskfiles, the closer one shadows the further one. One directory per
+  provider means no `(provider . directory)` dedupe and no
+  duplicate-candidate handling.
+
+The consequence worth remembering: from `prog1/subprog1`, a Taskfile in
+`prog1` or at the root is *not* offered, only the one in `subprog1`.
+Running discovery from elsewhere is how you see the other targets.
 
 ## Repository history
 
@@ -129,20 +163,25 @@ Enough history to tell intent from accident:
   `:annotation-function`, `:display-sort-function`)
 - `compile-targets-annotate`, `compile-targets-annotate-command`
 - `compile-targets-marginalia-setup` + the load-time optional `require`
-
-**Implemented but untested**:
-
+- `compile-targets--process-output` (P1) — `make-process` with
+  `:file-handler`, `:stderr` buffered away, `:sentinel #'ignore`,
+  `accept-process-output` with `compile-targets-process-timeout`;
+  returns `(exit-code . stdout)` or nil for a missing program, a signal
+  or a timeout
+- `compile-targets--start-directory`, `--at-or-below-p`,
+  `--marker-directory`, `--discover-in`, `--provider-targets`,
+  `compile-targets-discover` (P1) — the walk described under
+  "Discovery scope"
 - `compile-targets--execute` (binds `default-directory`, pushes
-  `compile-history`, calls `compile`) — needs a `cl-letf` test on `compile`
+  `compile-history`, calls `compile`)
 - `compile-targets-rerun-last`
-- `compile-targets-run` — correct as far as it goes, but it inherits the
-  stub below, so it currently raises "No compile targets found"
+- `compile-targets-run` — complete, but it finds nothing yet because
+  the providers are stubs (P2)
 
-**Stubbed** (body is `nil` with a P1/P2 note):
+**Stubbed** (body is `nil` with a P2 note):
 
 | Function | Lands in |
 | --- | --- |
-| `compile-targets-discover` | P1 |
 | `compile-targets-nix--targets` | P2 |
 | `compile-targets-pre-commit--hooks`, `compile-targets-pre-commit--targets` | P2 |
 | `compile-targets-go-task--tasks`, `compile-targets-go-task--targets` | P2 |
@@ -152,37 +191,44 @@ markers (`flake.nix`; `.pre-commit-config.yaml`; all eight go-task
 spellings, including the `.dist` defaults) and a `:documentation`
 string.
 
-Tests: `test/compile-targets-test.el`, 10 `ert-deftest`s covering command
-quoting (safe, escaped, string passthrough), registry replace/available
-filtering, provider self-registration, the reader, annotations, project
-root detection, and the discovery stub. Fixtures use
+Tests: `test/compile-targets-test.el`, 24 `ert-deftest`s. Besides the
+P0 coverage (command quoting, registry replace/available filtering,
+provider self-registration, the reader, annotations, project root
+detection) they cover the process helper (output, non-zero exit status,
+stderr discarded, timeout, missing program), the walk (nearest marker
+wins, project root included, marker above the root ignored, no project
+root means start directory only, start directory follows
+`buffer-file-name`), discovery (one directory per provider, a provider
+that signals, a target whose `:directory` was left nil, sorting) and
+execution (command string, directory, `compile-history`,
+`compile-targets--last-target`, re-run reuses the directory, re-run
+before anything has run). Fixtures use
 `compile-targets-test--with-temp-project` (dotted-pair alist, quoted
-internally).
+internally); the only subprocess a test starts is the Emacs binary
+running the suite.
 
 Not created yet: `compile-targets-embark.el`, the
 `compile-targets-list` buffer, a `make` provider, ECA skills,
 `.github/workflows/`, `CHANGELOG`.
 
-## Next up (P1)
+## Next up (P2)
 
-1. `compile-targets--process-output` — `make-process` +
-   `accept-process-output` with `compile-targets-process-timeout`
-   (default 10 s), remote-aware, returning `(exit-code . stdout-or-nil)`.
-   This is the single seam every provider test stubs; nothing else may
-   shell out.
-2. Marker walk — ancestor chain via `locate-dominating-file` plus a
-   bounded, `project-files`-based project-tree walk (fallback
-   `directory-files-recursively`), pruning VCS/build directories, dedupe
-   on `(provider . directory)`.
-3. `compile-targets-discover` — filter by
-   `compile-targets-enabled-providers` and `available-p`, lazily load
-   providers, collect, sort alphabetically.
-4. `compile-targets--execute` — already written; add a test asserting
-   the command string, the directory and the `compile-history` entry.
-5. `compile-targets-rerun-last` — test that the original directory is
-   reused.
-6. Tests for the walker with fixture trees (nested markers, pruned dirs,
-   duplicate ancestors).
+P1 is done and verified; the providers are next.
+
+1. `compile-targets-nix--targets`: one `nix flake show --json` call per
+   flake directory through `compile-targets--process-output`, then parse
+   into `flake check`, `build .#<package>`, `run .#<app>`,
+   `build .#checks.<system>.<name>`, `nixosConfigurations.<name>` and
+   `homeConfigurations.<name>` targets.
+2. `compile-targets-pre-commit--hooks` / `--targets`: hook ids from
+   `.pre-commit-config.yaml` via `yaml.el` when present and a
+   line-based scan otherwise (no subprocess), plus the two aggregate
+   `pre-commit run` targets.
+3. `compile-targets-go-task--tasks` / `--targets`: `task --list --json`
+   with a `task --list` text fallback, namespaced tasks and aliases.
+4. Answer the open questions that block P2: the `homeConfigurations`
+   shape from `nix flake show`, and the go-task JSON flag against
+   3.53.1.
 
 ## How to validate
 
@@ -220,6 +266,16 @@ they are garbage-collectable. Use the dev shell.
   turning `.#emacs` into `.\#emacs`. `compile-targets--quote-argument`
   keeps shell-safe arguments readable while still escaping what a POSIX
   shell interprets.
+- **`make-process` mixes standard error into standard output** unless
+  `:stderr` names a buffer, and its default sentinel inserts a
+  "Process … finished" line into the process buffer. Either one breaks
+  JSON/YAML parsing, so `compile-targets--process-output` gives stderr
+  its own throwaway buffer and passes `:sentinel #'ignore`.
+- **`(setf (accessor struct) value)` returns VALUE, not the struct**, so
+  `(if condition it (setf ...))` replaces a target with whatever was
+  assigned — that bug turned a target into a directory string and was
+  caught by the "provider leaves `:directory` nil" test. Use an explicit
+  `dolist`/`progn` when normalising a list of structs.
 - **`nix fmt` once timed out** resolving its pinned `nixfmt`; the dev
   shell's `nixfmt` formatted the same file instantly. If `task fmt`
   misbehaves, use the dev shell.
@@ -236,7 +292,7 @@ they are garbage-collectable. Use the dev shell.
 
 | Requirement | State |
 | --- | --- |
-| `completing-read` interface over discovered targets | reader + presentation done; discovery is P1 |
+| `completing-read` interface over discovered targets | done: reader, presentation and discovery (P1) |
 | Own folder, own README, own repo | done: own repository, MELPA-flat layout, Markdown docs |
 | project.el now, other project solutions later | `compile-targets-project-root-function`; projectile snippet in README |
 | MELPA standards | headers, `package-lint`, hooks, hard rules in `AGENTS.md`; license open |
@@ -295,20 +351,20 @@ they are garbage-collectable. Use the dev shell.
 
 ## Verification log
 
-Last run in this repository, after review round 1:
+Last run in this repository, after P1:
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Formatting | `nixfmt --check flake.nix` | pass |
 | Dead code | `deadnix flake.nix` | pass |
 | Flake eval | `nix flake check --no-build` | pass |
-| Checks | `nix flake check` (tests, package-lint, byte-compile, hooks) | pass |
+| Checks | `nix flake check` (tests, package-lint, byte-compile, hooks) | pass, "all checks passed" |
 | Version | `nix eval .#packages.x86_64-linux.default.version` | `0.1.0`, read from the package header |
 | Hooks | `nix build .#checks.…pre-commit` | pass (nixfmt, statix, deadnix, typos, package-lint, ert, hygiene) |
-| ERT | 10/10 | pass |
+| ERT | 24/24 | pass |
 | Byte-compile | `byte-compile-error-on-warn` on the four package files | pass |
 | package-lint | main file only (providers covered by byte-compile) | pass |
-| Task file | `task --list`, `task --dry {compile,lint,test,check}` | pass |
+| Task file | `task check` (compile + lint + test) | pass |
 
 ## Exit criteria for deleting this file
 

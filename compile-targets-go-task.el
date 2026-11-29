@@ -20,8 +20,9 @@
 ;; as their own targets; aliases and descriptions become annotations.
 ;;
 ;; `task' searches parent directories for a Taskfile, but the target is
-;; still pinned to the directory the marker was found in, so a monorepo
-;; with several Taskfiles works as expected.
+;; still pinned to the directory the marker was found in.  Discovery
+;; uses the nearest Taskfile only, so a subproject's tasks do not get
+;; mixed with those of the project above it.
 ;;
 ;; A `Taskfile.dist.*' is a committed default a user may override with
 ;; a local Taskfile, so the `.dist' spellings are markers too: a

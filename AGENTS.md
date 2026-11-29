@@ -115,6 +115,11 @@ of `taskfile.dist.yaml` when you want to keep the default tasks too.
   block timers (so no timeout), and they hide the remote/TRAMP story.
 - Run target commands as argv lists where possible; if a provider emits a
   raw shell string, it must be documented in that provider.
+- Discovery is deliberately local: each provider is asked about the
+  nearest directory, found by walking up from the current file's
+  directory (or `default-directory`), bounded by the project root. Do
+  not add project-wide scans, ignore lists or walk-depth knobs; the
+  reasoning is in `DESIGN.md` §4 and the decision log.
 
 ## Adding a provider
 
