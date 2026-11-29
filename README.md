@@ -108,7 +108,7 @@ cache, so this is only meaningful once an opt-in cache exists.
 | --- | --- | --- |
 | `nix` | `flake.nix` | `nix flake check`, `nix build .#<package>`, `nix run .#<app>`, `nix build .#checks.<system>.<name>`, `nixosConfigurations.<name>`, `homeConfigurations.<name>` |
 | `pre-commit` | `.pre-commit-config.yaml` | `pre-commit run --all-files`, `pre-commit run` (staged), one target per hook |
-| `go-task` | `Taskfile.yml`, `Taskfile.yaml`, `taskfile.yml`, `taskfile.yaml` | one target per task, including `namespace:task` |
+| `go-task` | `Taskfile.yml`, `Taskfile.yaml`, `taskfile.yml`, `taskfile.yaml`, and their `.dist` forms | one target per task, including `namespace:task` |
 
 Each target runs in the directory of the file it was discovered from,
 so it makes no difference whether the underlying tool searches parent
@@ -179,6 +179,19 @@ direnv allow          # or: nix develop
 task test             # ERT
 task check            # byte-compile (warnings are errors), package-lint, ERT
 nix flake check       # the same, via the flake's checks
+```
+
+The committed task file is `taskfile.dist.yaml`: the `.dist` marks it as
+the default, so personal tasks go in a `taskfile.yaml` beside it, which
+go-task prefers and git ignores. A local file *replaces* the default
+rather than merging with it — to keep the default tasks as well, include
+them:
+
+```yaml
+includes:
+  defaults:
+    taskfile: taskfile.dist.yaml
+    flatten: true
 ```
 
 See [`AGENTS.md`](AGENTS.md) for the conventions this codebase follows

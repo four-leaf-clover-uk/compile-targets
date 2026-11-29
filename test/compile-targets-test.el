@@ -100,9 +100,11 @@ BODY runs with `default-directory' set to the temporary directory."
     (should (equal (compile-targets-provider-markers
                     (alist-get 'nix compile-targets-providers))
                    '("flake.nix")))
-    (should (member "Taskfile.yml"
-                    (compile-targets-provider-markers
-                     (alist-get 'go-task compile-targets-providers))))))
+    (let ((markers (compile-targets-provider-markers
+                    (alist-get 'go-task compile-targets-providers))))
+      (should (member "Taskfile.yml" markers))
+      (should (member "taskfile.yaml" markers))
+      (should (member "taskfile.dist.yaml" markers)))))
 
 ;;; Reading
 

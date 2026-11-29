@@ -23,6 +23,11 @@
 ;; still pinned to the directory the marker was found in, so a monorepo
 ;; with several Taskfiles works as expected.
 ;;
+;; A `Taskfile.dist.*' is a committed default a user may override with
+;; a local Taskfile, so the `.dist' spellings are markers too: a
+;; repository whose only task file is the default must still be
+;; discovered.
+;;
 ;; P0: discovery is a stub.  See PROGRESS.md.
 
 ;;; Code:
@@ -33,8 +38,12 @@
   "go-task executable used by the go-task provider.")
 
 (defconst compile-targets-go-task--markers
-  '("Taskfile.yml" "Taskfile.yaml" "taskfile.yml" "taskfile.yaml")
-  "Configuration file names recognised by the go-task provider.")
+  '("Taskfile.yml" "taskfile.yml" "Taskfile.yaml" "taskfile.yaml"
+    "Taskfile.dist.yml" "taskfile.dist.yml"
+    "Taskfile.dist.yaml" "taskfile.dist.yaml")
+  "Configuration file names recognised by the go-task provider.
+Listed in go-task's own precedence order, so a local file comes before
+the `.dist' default it overrides.")
 
 (defun compile-targets-go-task--tasks (_directory)
   "Return the task names and descriptions configured in DIRECTORY.
@@ -50,7 +59,7 @@ P0: stub; lands in P2."
 (compile-targets-register-provider
  'go-task
  :markers compile-targets-go-task--markers
- :documentation "go-task tasks from Taskfile.yml"
+ :documentation "go-task tasks from a Taskfile"
  :discover #'compile-targets-go-task--targets)
 
 (provide 'compile-targets-go-task)

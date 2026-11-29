@@ -18,9 +18,22 @@
     let
       inherit (nixpkgs) lib;
 
-      # The whole checkout; `trivialBuild' only byte-compiles and installs
-      # the `*.el' files in the root, which is the MELPA layout this
-      # package keeps so it can be lifted into its own repository.
+      # Single source of truth for the version: the package header, so the
+      # derivation cannot drift from the `Version:' line `package-lint'
+      # checks and MELPA reads.
+      version =
+        let
+          header = lib.splitString "\n" (builtins.readFile ./compile-targets.el);
+          line = lib.findFirst (lib.hasPrefix ";; Version: ") null header;
+        in
+        if line == null then
+          throw "compile-targets.el has no `;; Version:' header"
+        else
+          lib.removePrefix ";; Version: " line;
+
+      # The whole checkout.  `trivialBuild' byte-compiles and installs the
+      # `*.el' files at the root, which is where MELPA expects them, and
+      # the check below picks the ERT suite up from `test/'.
       src = ./.;
 
       # Expressed as a function of an Emacs package set so the flake's own
@@ -29,8 +42,7 @@
         epkgs:
         epkgs.trivialBuild {
           pname = "compile-targets";
-          version = "0.1.0";
-          inherit src;
+          inherit version src;
           packageRequires = [
             epkgs.dash
             epkgs.s
@@ -75,9 +87,15 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
 
+          # The Emacs that `Package-Requires' declares support for, rather
+          # than whatever nixpkgs currently defaults to: when the default
+          # moves on, these checks should still build and lint against the
+          # version the package claims to support.
+          emacsPackages = pkgs.emacsPackagesFor pkgs.emacs31;
+
           # One Emacs carrying the package's runtime dependencies and the
           # linting tooling, so checks, hooks and `task' all agree.
-          emacs = pkgs.emacsPackages.withPackages (
+          emacs = emacsPackages.withPackages (
             epkgs: with epkgs; [
               dash
               package-lint
@@ -85,7 +103,7 @@
             ]
           );
 
-          package = mkCompileTargets pkgs.emacsPackages;
+          package = mkCompileTargets emacsPackages;
         in
         {
           packages.default = package;
@@ -159,7 +177,7 @@
                 enable = true;
                 name = "ert";
                 description = "Run the ERT test suite";
-                entry = "${emacs}/bin/emacs -Q --batch -L . -L test -l ert -l test/compile-targets-test.el -f ert-run-tests-batch-and-exit";
+                entry = "${emacs}/bin/emacs -Q --batch -L . -L test --eval '(setq load-prefer-newer t)' -l ert -l test/compile-targets-test.el -f ert-run-tests-batch-and-exit";
                 files = "\\.el$";
                 language = "system";
                 pass_filenames = false;

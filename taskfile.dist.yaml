@@ -2,6 +2,17 @@ version: '3'
 
 # Developer tasks for compile-targets. Requires go-task, which the dev
 # shell provides: https://taskfile.dev
+#
+# The `.dist' in the name makes this the committed default: create a
+# `taskfile.yaml' beside it for your own tasks and go-task prefers that
+# one (all of its local spellings are git-ignored).  The local file
+# *replaces* this one rather than merging with it; to keep these tasks
+# and add to them, include this file flattened:
+#
+#   includes:
+#     defaults:
+#       taskfile: taskfile.dist.yaml
+#       flatten: true
 
 vars:
   EMACS: emacs
@@ -21,7 +32,7 @@ tasks:
     cmds:
       - >-
         {{.EMACS}} -Q --batch -L . -L test
-        --eval '(setq native-comp-jit-compilation nil)'
+        --eval '(setq native-comp-jit-compilation nil load-prefer-newer t)'
         -l ert -l test/compile-targets-test.el
         -f ert-run-tests-batch-and-exit
 
