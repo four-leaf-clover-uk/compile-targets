@@ -7,9 +7,10 @@
 > [`README.md`](README.md), and agent conventions in
 > [`AGENTS.md`](AGENTS.md).
 
-Last updated: P1 done and verified on 2026-11-29. The discovery rule was
-refined while P1 was being built — see "Discovery scope" below — and
-`DESIGN.md`, `README.md` and the core all follow the refined rule.
+Last updated: P2 done and verified on 2026-11-29. All three bundled
+providers discover real targets now. The discovery rule refined during
+P1 is unchanged — see "Discovery scope" below — and `DESIGN.md`,
+`README.md` and the core all follow it.
 
 ## Start here
 
@@ -32,24 +33,25 @@ Location and workflow:
 - `main` holds only the repository skeleton (license, ignore rules);
   the package lands through a pull request from `compile-targets`.
 
-> **P0 has been reviewed (2026-11-29) and P1 is complete.** P1's
-> discovery rule was refined while it was being built: upwards only,
-> nearest marker per provider, bounded by the project root. `DESIGN.md`
-> §4, `README.md` and the code follow the refined version — read
-> "Discovery scope" below before changing any of it.
+> **P0 has been reviewed (2026-11-29), and P1 and P2 are complete.**
+> P1's discovery rule was refined while it was being built: upwards
+> only, nearest marker per provider, bounded by the project root.
+> `DESIGN.md` §4, `README.md` and the code follow the refined version —
+> read "Discovery scope" below before changing any of it.
 
 ## Working tree state
 
 - `main`: one commit (`Initial commit`) containing `LICENSE` and
   `.gitignore`. Nothing else.
-- `compile-targets`: three commits on top of `main` — `Add
+- `compile-targets`: four commits on top of `main` — `Add
   compile-targets package` (the P0 package), `Land the P0 review
-  findings`, and `Implement target discovery and the process helper`
-  (P1). The working tree is otherwise clean; `.eca/` is untracked
-  editor configuration and not part of the package.
+  findings`, `Implement target discovery and the process helper` (P1)
+  and `Implement the bundled providers` (P2). The working tree is
+  otherwise clean; `.eca/` is untracked editor configuration and not
+  part of the package.
 - Verified in this repository: `nix flake check` (checks + every hook)
   and `task check` in the dev shell (byte-compile, package-lint, ERT
-  24/24).
+  38/38).
 - `.pre-commit-config.yaml` is **generated** by `git-hooks.nix` when the
   dev shell loads (headed `DO NOT MODIFY`) as a store symlink, and is
   git-ignored rather than committed: the file is machine-specific and
@@ -70,7 +72,8 @@ Location and workflow:
 | P0 | Skeleton: docs, packaging, flake, `taskfile.dist.yaml`, Nix wiring, ERT harness | **done** |
 | — | Repository creation and worktree setup | **done** |
 | P1 | Core: process helper, marker walker, real discovery, run/rerun | **done** |
-| P2 | Providers: `nix`, `pre-commit`, `go-task` | next |
+| P2 | Providers: `nix`, `pre-commit`, `go-task` | **done** |
+| P3 | `make` provider, `compile-targets-list` buffer, Embark integration | next |
 | P3 | `make` provider, `compile-targets-list` buffer, Embark integration | not started |
 | P4 | CI workflow, MELPA submission, ECA skills | not started |
 
@@ -175,23 +178,31 @@ Enough history to tell intent from accident:
 - `compile-targets--execute` (binds `default-directory`, pushes
   `compile-history`, calls `compile`)
 - `compile-targets-rerun-last`
-- `compile-targets-run` — complete, but it finds nothing yet because
-  the providers are stubs (P2)
+- `compile-targets-run` — complete: it discovers targets and runs the
+  chosen one
 
-**Stubbed** (body is `nil` with a P2 note):
+The providers are real now (P2). Each file registers its markers
+(`flake.nix`; `.pre-commit-config.yaml`; all eight go-task spellings,
+including the `.dist` defaults) and a `:documentation` string, and each
+keeps a pure parse function apart from the one call that fetches the
+data:
 
-| Function | Lands in |
-| --- | --- |
-| `compile-targets-nix--targets` | P2 |
-| `compile-targets-pre-commit--hooks`, `compile-targets-pre-commit--targets` | P2 |
-| `compile-targets-go-task--tasks`, `compile-targets-go-task--targets` | P2 |
+| Provider | Reading | Targets | Cost at discovery |
+| --- | --- | --- | --- |
+| `nix` | `nix flake show --json`, parsed with `json-parse-string` (hash-table mode) | `flake check`, `build .#<package>`, `run .#<app>`, `develop .#<name> --command true`, `build .#checks.<system>.<name>`, `build .#nixosConfigurations.<name>.config.system.build.toplevel`, `build .#homeConfigurations.<name>.activationPackage` | one call, plus one `nix eval --apply builtins.attrNames` when the flake has a `homeConfigurations` output |
+| `pre-commit` | `.pre-commit-config.yaml` via optional `yaml.el`, else a line-based scan of `hooks:` blocks | `run`, `run --all-files`, one per hook id | none: no subprocess |
+| `go-task` | `task --list-all --json`, else the `task --list-all` text | one per task, aliases in `:metadata` | one call |
 
-Provider *registration* is real and tested: each file registers its
-markers (`flake.nix`; `.pre-commit-config.yaml`; all eight go-task
-spellings, including the `.dist` defaults) and a `:documentation`
-string.
+Two behaviours worth knowing, both recorded in `DESIGN.md`:
 
-Tests: `test/compile-targets-test.el`, 24 `ert-deftest`s. Besides the
+- `nix flake check` is offered even when `nix flake show` fails, because
+  that is when you want it.
+- nix reports `homeConfigurations` as one untyped entry rather than a
+  set of names, so the provider asks `nix eval --apply
+  builtins.attrNames` for them. Verified against a real flake with
+  `nixosConfigurations` and `homeConfigurations` outputs.
+
+Tests: `test/compile-targets-test.el`, 38 `ert-deftest`s. Besides the
 P0 coverage (command quoting, registry replace/available filtering,
 provider self-registration, the reader, annotations, project root
 detection) they cover the process helper (output, non-zero exit status,
@@ -199,36 +210,57 @@ stderr discarded, timeout, missing program), the walk (nearest marker
 wins, project root included, marker above the root ignored, no project
 root means start directory only, start directory follows
 `buffer-file-name`), discovery (one directory per provider, a provider
-that signals, a target whose `:directory` was left nil, sorting) and
-execution (command string, directory, `compile-history`,
-`compile-targets--last-target`, re-run reuses the directory, re-run
-before anything has run). Fixtures use
-`compile-targets-test--with-temp-project` (dotted-pair alist, quoted
-internally); the only subprocess a test starts is the Emacs binary
-running the suite.
+that signals, a target whose `:directory` was left nil, sorting), each
+provider (parsing from a captured fixture, the directory its targets
+run in, the generated command string, nix's fallbacks, go-task's text
+fallback, pre-commit's optional-`yaml.el` path) and execution (command
+string, directory, `compile-history`, `compile-targets--last-target`,
+re-run reuses the directory, re-run before anything has run).
+
+Fixtures use `compile-targets-test--with-temp-project` (dotted-pair
+alist, quoted internally) and `compile-targets-test--with-process-output`
+(which stubs `compile-targets--process-output` with a fixed response or
+a responder function and records the calls). The only subprocess a test
+starts is the Emacs binary running the suite.
 
 Not created yet: `compile-targets-embark.el`, the
 `compile-targets-list` buffer, a `make` provider, ECA skills,
 `.github/workflows/`, `CHANGELOG`.
 
-## Next up (P2)
+Not created yet: `compile-targets-embark.el`, the
+`compile-targets-list` buffer, a `make` provider, ECA skills,
+`.github/workflows/`, `CHANGELOG`.
 
-P1 is done and verified; the providers are next.
+## Next up (P3)
 
-1. `compile-targets-nix--targets`: one `nix flake show --json` call per
-   flake directory through `compile-targets--process-output`, then parse
-   into `flake check`, `build .#<package>`, `run .#<app>`,
-   `build .#checks.<system>.<name>`, `nixosConfigurations.<name>` and
-   `homeConfigurations.<name>` targets.
-2. `compile-targets-pre-commit--hooks` / `--targets`: hook ids from
-   `.pre-commit-config.yaml` via `yaml.el` when present and a
-   line-based scan otherwise (no subprocess), plus the two aggregate
-   `pre-commit run` targets.
-3. `compile-targets-go-task--tasks` / `--targets`: `task --list --json`
-   with a `task --list` text fallback, namespaced tasks and aliases.
-4. Answer the open questions that block P2: the `homeConfigurations`
-   shape from `nix flake show`, and the go-task JSON flag against
-   3.53.1.
+P2 is done and verified. P3 is the rest of the target set:
+
+1. `compile-targets-make.el`: a `make` provider. GNU Make has no
+   listing subcommand, so targets come from parsing `Makefile` rules
+   (`.PHONY`, `target:`, `##` comments for descriptions) — a local
+   file read, no subprocess, and `make -qp` is deliberately not used.
+2. `compile-targets-list.el` / `compile-targets-list`: a
+   `tabulated-list-mode` buffer over the discovered targets (browse,
+   refresh, run), which is also what `embark-export` produces.
+3. Embark: the target type with actions recorded in `DESIGN.md` §7
+   (`RET` run, `i` insert, `w` copy, `d` dired, `D` describe), plus
+   `embark-target-finders` support so a candidate resolves back to its
+   `compile-targets-target`, with the session alist as fallback.
+4. Then P4: CI workflow, MELPA submission, ECA skills.
+
+## Answering the P2 questions (now settled)
+
+Both open questions that blocked P2 were settled by measurement, not by
+assumption; the numbers and shapes are in "Findings" below.
+
+- `homeConfigurations`: nix reports the whole output as
+  `{"type": "unknown"}` instead of naming the configurations, so the
+  names come from one `nix eval --json .#homeConfigurations --apply
+  builtins.attrNames` (37 ms on a two-configuration flake), run only
+  when that output is present.
+- go-task: `--json` exists in 3.53.1 and combines with `--list-all`;
+  the `task` field, not `name`, is the runnable name when a Taskfile
+  sets `label:`.
 
 ## How to validate
 
@@ -259,6 +291,38 @@ they are garbage-collectable. Use the dev shell.
   therefore a load-time optional `(require 'marginalia nil t)` plus the
   public idempotent `compile-targets-marginalia-setup`. Do not
   reintroduce `eval-after-load`.
+- **`json-parse-string` interns object keys in alist and plist mode.**
+  `:object-type 'alist` gives *symbol* keys (`(type . "derivation")`),
+  so a `(alist-get "type" …)` lookup silently finds nothing; hash-table
+  mode (the default) gives string keys. The nix provider uses hash
+  tables on purpose: an alist would add every flake attribute name to
+  the obarray for good.
+- **`nix flake show --json` on Nix 2.35 lists every system but only
+  evaluates the current one**, leaving the others as `{}`. Leaves are
+  plain objects carrying `type`/`name`/`description` with no `children`
+  wrapper, so a namespace is "an object with no `type`". The provider
+  drops the system level and dedupes keys, so `.#<name>` stays one
+  candidate per package.
+- **nix collapses an output it does not know into a single leaf.**
+  `homeConfigurations` comes back as `{"type": "unknown"}`, not as a
+  namespace of configuration names, so the names need `nix eval
+  --apply builtins.attrNames`. A leaf with an empty attribute path must
+  be dropped: `.#` plus nothing is not an installable.
+- **`nix flake show` is all-or-nothing**: one un-evaluable output fails
+  the whole call, which is why `nix flake check` is offered regardless.
+- **go-task's `name` is the label, `task` is the runnable name.** A
+  Taskfile that sets `label:` reports the label in `name`, so using it
+  would generate `task <label>` and fail. `--list-all` is what shows
+  tasks without a `desc:`.
+- **`split-string` clobbers the match data.** Reading
+  `(match-beginning 0)` *after* `split-string` returned the wrong
+  offset and truncated a description to one character; capture the
+  offsets before splitting.
+- **`yaml-parse-string` in alist mode returns symbol keys and vectors**
+  (sequences are vectors, not lists), so `(alist-get 'repos …)` plus
+  `(append seq nil)` is the shape to write against. It signals on
+  malformed YAML, which is the hook the provider uses to fall back to
+  the line scan.
 - **Pre-commit `files` patterns are Python regexes, not Emacs regexes.**
   `\\`…\\'` anchors silently match nothing ("no files to check"); use
   `^…$`.
@@ -299,7 +363,7 @@ they are garbage-collectable. Use the dev shell.
 | Tests | ERT suite + three flake checks + pre-commit hooks |
 | Embark integration | planned for P3, action set recorded in `DESIGN.md` §7 |
 | Marginalia annotations | done: `compile-target` category, cycle order recorded |
-| pre-commit / nix flake / go-task targets | registered with markers; discovery in P2 |
+| pre-commit / nix flake / go-task targets | done: discoverable and runnable (P2) |
 | Tools that walk up vs. current dir only | solved by the directory invariant (`DESIGN.md` §6) |
 | Extensible target system | provider structs + registry + declarative markers |
 | Own `flake.nix` with overlay + pre-commit | done |
@@ -316,17 +380,18 @@ they are garbage-collectable. Use the dev shell.
 - **Author/copyright name.** Headers and `LICENSE` still say
   `fourleafclover` (personal handle) while the repository is owned by the
   `four-leaf-clover-uk` org. Keep as-is or rename to the org?
-- **`homeConfigurations` shape.** `nix flake show --json` reports
-  `nixosConfigurations.*` as `nixos-configuration` and
-  `packages`/`devShells`/`checks` as `derivation`; home-manager outputs
-  are not standard flake outputs. Verify against a real home-manager
-  flake in P2; fall back to `nix eval --apply builtins.attrNames` for
-  those attribute sets if flake-show recurses expensively.
-- **go-task JSON flag.** Verify `task --list --json` against go-task
-  3.53.1 (available in the store); this repository's own
-  `taskfile.dist.yaml` is a ready-made fixture with descriptions.
+- **`homeConfigurations` shape.** Settled in P2: nix reports the whole
+  output as `{"type": "unknown"}` rather than naming the configurations,
+  so the provider asks one `nix eval --apply builtins.attrNames` (37 ms
+  on a two-configuration flake). Verified against a fixture flake with
+  `nixosConfigurations` and `homeConfigurations` outputs, not against a
+  real home-manager flake — re-check when one is at hand.
+- **go-task JSON flag.** Settled in P2: `--list --json` and
+  `--list-all --json` both work on go-task 3.53.1; the text fallback is
+  kept for older versions, and both paths are tested.
 - **No-cache discovery cost.** `nix flake show --json` measured ~2.5 s
-  warm on a mid-sized flake, paid on every invocation by design.
+  warm on a mid-sized flake, paid on every invocation by design; in this
+  repository it is ~0.1 s once nix's own eval cache is warm.
 - **CI workflow.** `nix flake check` already covers tests, package-lint,
   byte-compile and hooks; a GitHub Actions file that runs it (and
   `nix flake check --all-systems`) is still missing.
@@ -351,7 +416,7 @@ they are garbage-collectable. Use the dev shell.
 
 ## Verification log
 
-Last run in this repository, after P1:
+Last run in this repository, after P2:
 
 | Check | Command | Result |
 | --- | --- | --- |
@@ -361,10 +426,19 @@ Last run in this repository, after P1:
 | Checks | `nix flake check` (tests, package-lint, byte-compile, hooks) | pass, "all checks passed" |
 | Version | `nix eval .#packages.x86_64-linux.default.version` | `0.1.0`, read from the package header |
 | Hooks | `nix build .#checks.…pre-commit` | pass (nixfmt, statix, deadnix, typos, package-lint, ert, hygiene) |
-| ERT | 24/24 | pass |
+| ERT | 38/38 | pass |
 | Byte-compile | `byte-compile-error-on-warn` on the four package files | pass |
 | package-lint | main file only (providers covered by byte-compile) | pass |
 | Task file | `task check` (compile + lint + test) | pass |
+
+Manual checks against the real tools (no fixtures) after P2:
+
+| What | Command | Result |
+| --- | --- | --- |
+| nix provider on this flake | `compile-targets-nix--targets` in batch Emacs | `flake check`, 4 checks, `build .#default`, `build .#compile-targets`, `develop .#default` |
+| nix provider on a fixture flake with configurations | same, on a flake with `nixosConfigurations` and `homeConfigurations` | both offered with the right installables; the `nix eval` fallback fired |
+| go-task provider | `compile-targets-go-task--targets` on this repository and on a fixture Taskfile | real tasks with descriptions; `label:` ignored in favour of the runnable name |
+| pre-commit provider | `compile-targets-pre-commit--targets` on a fixture config, with and without `yaml.el` on the load path | same ids both ways, names only with `yaml.el` |
 
 ## Exit criteria for deleting this file
 

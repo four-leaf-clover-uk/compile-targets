@@ -21,7 +21,13 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'compile-targets)
+;; The providers are loaded on demand in normal use; the tests exercise
+;; their functions directly.
+(require 'compile-targets-nix)
+(require 'compile-targets-pre-commit)
+(require 'compile-targets-go-task)
 
 (defmacro compile-targets-test--with-temp-project (files &rest body)
   "Create a temporary directory containing FILES and evaluate BODY in it.
@@ -138,11 +144,13 @@ executable that is guaranteed to be here.")
                      '(real))))))
 
 (ert-deftest compile-targets-provider-files-register-themselves ()
-  "Requiring a bundled provider registers it with its markers."
+  "Loading a bundled provider registers it with its markers.
+The files are loaded again rather than required, so the test does not
+depend on no other test having loaded them already."
   (let ((compile-targets-providers nil))
-    (require 'compile-targets-nix)
-    (require 'compile-targets-pre-commit)
-    (require 'compile-targets-go-task)
+    (dolist (file '("compile-targets-nix" "compile-targets-pre-commit"
+                    "compile-targets-go-task"))
+      (load file nil t))
     (dolist (name '(nix pre-commit go-task))
       (should (alist-get name compile-targets-providers)))
     (should (equal (compile-targets-provider-markers
@@ -387,6 +395,440 @@ directory is pinned to the marker directory."
   "There is nothing to re-run until a target has been run once."
   (let ((compile-targets--last-target nil))
     (should-error (compile-targets-rerun-last) :type 'user-error)))
+
+;;; Provider test helpers
+
+(defvar compile-targets-test--calls nil
+  "Calls the stubbed `compile-targets--process-output' received, newest first.")
+
+(defvar compile-targets-test--output nil
+  "The (EXIT-CODE . STDOUT) pair the stubbed process helper returns.")
+
+(defmacro compile-targets-test--with-process-output (output &rest body)
+  "Evaluate BODY with the process helper stubbed to return OUTPUT.
+OUTPUT is either an (EXIT-CODE . STDOUT) pair that every call returns,
+or a function called with (PROGRAM ARGS DIRECTORY) for calls that
+differ.  Each call is recorded in `compile-targets-test--calls' as
+\(PROGRAM ARGS DIRECTORY), newest first."
+  (declare (indent 1) (debug t))
+  `(let ((compile-targets-test--calls nil)
+         (compile-targets-test--output ,output))
+     (cl-letf (((symbol-function 'compile-targets--process-output)
+                (lambda (program args &optional directory)
+                  (push (list program args directory) compile-targets-test--calls)
+                  (if (functionp compile-targets-test--output)
+                      (funcall compile-targets-test--output
+                               program args directory)
+                    compile-targets-test--output))))
+       ,@body)))
+
+(defun compile-targets-test--keys (targets)
+  "Return the keys of TARGETS in order."
+  (mapcar #'compile-targets-target-key targets))
+
+(defun compile-targets-test--sorted-keys (targets)
+  "Return the keys of TARGETS sorted, so tests ignore provider order."
+  (sort (compile-targets-test--keys targets) #'string<))
+
+(defun compile-targets-test--target-with-key (targets key)
+  "Return the target in TARGETS whose key is KEY."
+  (seq-find (lambda (target) (equal (compile-targets-target-key target) key))
+            targets))
+
+(defun compile-targets-test--command (targets key)
+  "Return the shell command of the target in TARGETS whose key is KEY."
+  (let ((target (compile-targets-test--target-with-key targets key)))
+    (should target)
+    (compile-targets--command-string target)))
+
+(defun compile-targets-test--write-pre-commit-config ()
+  "Write the shared pre-commit configuration into the current directory.
+The fixture macro quotes its file alist, so a fixture defined as a
+constant has to be written by hand."
+  (with-temp-file (expand-file-name ".pre-commit-config.yaml"
+                                    default-directory)
+    (insert compile-targets-test--pre-commit-config)))
+
+;;; The nix provider
+
+(defconst compile-targets-test--flake-show-json
+  (string-join
+   '("{"
+     "  \"packages\": {"
+     "    \"x86_64-linux\": {"
+     "      \"emacs\": {\"type\": \"derivation\", \"name\": \"emacs-31.1\","
+     "                 \"description\": \"Extensible text editor\"},"
+     "      \"default\": {\"type\": \"derivation\", \"name\": \"emacs-31.1\"}"
+     "    },"
+     "    \"aarch64-linux\": {\"emacs\": {}, \"default\": {}}"
+     "  },"
+     "  \"apps\": {"
+     "    \"x86_64-linux\": {\"default\": {\"type\": \"app\", \"name\": \"default\"}},"
+     "    \"aarch64-linux\": {}"
+     "  },"
+     "  \"devShells\": {"
+     "    \"x86_64-linux\": {\"default\": {\"type\": \"derivation\","
+     "                               \"name\": \"nix-shell\"}}"
+     "  },"
+     "  \"checks\": {"
+     "    \"x86_64-linux\": {\"tests\": {\"type\": \"derivation\","
+     "                              \"name\": \"compile-targets-tests\","
+     "                              \"description\": \"\"}},"
+     "    \"aarch64-linux\": {\"tests\": {}}"
+     "  },"
+     "  \"formatter\": {\"x86_64-linux\": {\"type\": \"derivation\", \"name\": \"nixfmt\"}},"
+     "  \"overlays\": {\"default\": {\"type\": \"nixpkgs-overlay\"}},"
+     "  \"nixosConfigurations\": {\"host\": {\"type\": \"nixos-configuration\"}},"
+     "  \"homeConfigurations\": {\"type\": \"unknown\"}"
+     "}")
+   "\n")
+  "Fixture shaped like `nix flake show --json' on Nix 2.35.
+Every system is listed, but only the evaluated one carries a `type'
+and the others are empty objects.  `formatter' and `overlays' are in
+the fixture because they are real outputs the provider does not wish to
+offer, and `homeConfigurations' because nix collapses an output it does
+not know into one untyped entry, hiding the configuration names.")
+
+(defconst compile-targets-test--home-configuration-names "[\"alice\",\"bob\"]"
+  "What `nix eval .#homeConfigurations --apply builtins.attrNames' prints.")
+
+(defun compile-targets-test--flake-responder (program args _directory)
+  "Return the output the fake nix prints for ARGS.
+Serves both the `flake show --json' call and the `nix eval' call the
+home-manager output needs."
+  (should (equal program "nix"))
+  (if (member "--apply" args)
+      (cons 0 compile-targets-test--home-configuration-names)
+    (cons 0 compile-targets-test--flake-show-json)))
+
+(ert-deftest compile-targets-nix-derives-targets-from-the-flake-outputs ()
+  "Flake outputs become build, run, develop, check and configuration targets."
+  (compile-targets-test--with-temp-project
+      (("flake.nix" . "{}\n"))
+    (compile-targets-test--with-process-output
+        #'compile-targets-test--flake-responder
+      (let ((targets (compile-targets-nix--targets default-directory)))
+        (should (equal (compile-targets-test--sorted-keys targets)
+                       (sort '("nix: flake check"
+                               "nix: build .#checks.x86_64-linux.tests"
+                               "nix: build .#emacs"
+                               "nix: build .#default"
+                               "nix: run .#default"
+                               "nix: develop .#default"
+                               "nix: build .#nixosConfigurations.host"
+                               "nix: build .#homeConfigurations.alice"
+                               "nix: build .#homeConfigurations.bob")
+                             #'string<)))
+        ;; One `nix flake show' for the whole flake, plus the one
+        ;; `nix eval' that names the home-manager configurations nix
+        ;; cannot describe itself.
+        (should (equal (reverse compile-targets-test--calls)
+                       (list (list "nix" '("flake" "show" "--json")
+                                   default-directory)
+                             (list "nix" '("eval" "--json" ".#homeConfigurations"
+                                           "--apply" "builtins.attrNames")
+                                   default-directory))))
+        ;; The generated commands.
+        (should (equal (compile-targets-test--command targets "nix: flake check")
+                       "nix flake check"))
+        (should (equal (compile-targets-test--command targets "nix: build .#emacs")
+                       "nix build .#emacs"))
+        (should (equal (compile-targets-test--command targets "nix: run .#default")
+                       "nix run .#default"))
+        (should (equal (compile-targets-test--command targets "nix: develop .#default")
+                       "nix develop .#default --command true"))
+        (should (equal (compile-targets-test--command
+                        targets "nix: build .#checks.x86_64-linux.tests")
+                       "nix build .#checks.x86_64-linux.tests"))
+        (should (equal (compile-targets-test--command
+                        targets "nix: build .#nixosConfigurations.host")
+                       "nix build .#nixosConfigurations.host.config.system.build.toplevel"))
+        (should (equal (compile-targets-test--command
+                        targets "nix: build .#homeConfigurations.alice")
+                       "nix build .#homeConfigurations.alice.activationPackage"))
+        ;; Descriptions come from the flake, and stay quiet when it has
+        ;; none.
+        (should (equal (compile-targets-target-description
+                        (compile-targets-test--target-with-key
+                         targets "nix: build .#emacs"))
+                       "Extensible text editor"))
+        (should (equal (compile-targets-target-description
+                        (compile-targets-test--target-with-key
+                         targets "nix: build .#checks.x86_64-linux.tests"))
+                       ""))
+        ;; Every target runs in the flake's directory.
+        (dolist (target targets)
+          (should (equal (compile-targets-target-directory target)
+                         default-directory))
+          (should (eq (compile-targets-target-provider target) 'nix)))))))
+
+(ert-deftest compile-targets-nix-keeps-one-target-per-package ()
+  "A package reported for two systems is offered once, without a system."
+  (compile-targets-test--with-temp-project
+      (("flake.nix" . "{}\n"))
+    (let ((json (string-join
+                 '("{\"packages\": {"
+                   "  \"x86_64-linux\": {\"emacs\": {\"type\": \"derivation\"}},"
+                   "  \"aarch64-linux\": {\"emacs\": {\"type\": \"derivation\"}}}}")
+                 "\n")))
+      (compile-targets-test--with-process-output (cons 0 json)
+        (should (equal (compile-targets-test--keys
+                        (compile-targets-nix--targets default-directory))
+                       '("nix: flake check" "nix: build .#emacs")))))))
+
+(ert-deftest compile-targets-nix-offers-flake-check-when-show-fails ()
+  "A flake that cannot be shown still gets `nix flake check'."
+  (compile-targets-test--with-temp-project
+      (("flake.nix" . "{}\n"))
+    (dolist (output (list (cons 1 "")
+                          (cons 0 "error: not json")
+                          (cons 0 "")
+                          nil))
+      (compile-targets-test--with-process-output output
+        (should (equal (compile-targets-test--keys
+                        (compile-targets-nix--targets default-directory))
+                       '("nix: flake check")))))))
+
+;;; The pre-commit provider
+
+(defconst compile-targets-test--pre-commit-config
+  (string-join
+   '("default_stages: [pre-commit]"
+     "repos:"
+     "  - repo: https://github.com/pre-commit/pre-commit-hooks"
+     "    rev: v4.6.0"
+     "    hooks:"
+     "      - id: trailing-whitespace"
+     "      -   id: end-of-file-fixer"
+     "          name: fix end of files"
+     "  - repo: local"
+     "    hooks:"
+     "      - id: \"ruff\""
+     "        files: ^.*\\.py$"
+     "      - id: 'mypy'"
+     "  - repo: local"
+     "    hooks:"
+     "      - id: trailing-whitespace"
+     "not_a_hook:"
+     "  id: outside-a-hooks-block")
+   "\n")
+  "A `.pre-commit-config.yaml' exercising the shapes both readers meet.
+It has quoted ids, a `-   id:' item, a repeated id, a `name:' that the
+line-based scan ignores, and an `id:' outside every `hooks:' block.")
+
+(ert-deftest compile-targets-pre-commit-scans-hook-ids-from-the-config ()
+  "The line-based reader finds hook ids and nothing else.
+It is the fallback for a machine without `yaml.el', so it reads `id:'
+entries inside `hooks:' blocks only, in file order.  The repeated id is
+returned twice: removing it belongs to
+`compile-targets-pre-commit--hooks', which both readers share."
+  (should (equal (mapcar (lambda (hook) (plist-get hook :id))
+                         (compile-targets-pre-commit--hooks-from-text
+                          compile-targets-test--pre-commit-config))
+                 '("trailing-whitespace" "end-of-file-fixer" "ruff" "mypy"
+                   "trailing-whitespace"))))
+
+(ert-deftest compile-targets-pre-commit-reads-hook-names-with-yaml ()
+  "With `yaml.el', a hook's `name:' becomes the target's description.
+The fixture is the shape `yaml-parse-string' returns in alist mode:
+symbol keys and sequences as vectors, so the parser is exercised even
+where `yaml.el' is not installed."
+  (let ((parsed '((default_stages . ["pre-commit"])
+                  (repos . [((rev . "v4.6.0")
+                             (repo . "https://github.com/pre-commit/pre-commit-hooks")
+                             (hooks . [((id . "trailing-whitespace"))
+                                       ((name . "fix end of files")
+                                        (id . "end-of-file-fixer"))]))
+                            ((repo . "local")
+                             (hooks . [((name . "ruff (linter)")
+                                        (entry . "ruff")
+                                        (id . "ruff"))
+                                       ((id . "ruff-format"))]))]))))
+    (cl-letf (((symbol-function 'yaml-parse-string)
+               (lambda (&rest _) parsed)))
+      (should (equal (compile-targets-pre-commit--hooks-from-yaml "ignored")
+                     '((:id "trailing-whitespace" :name nil)
+                       (:id "end-of-file-fixer" :name "fix end of files")
+                       (:id "ruff" :name "ruff (linter)")
+                       (:id "ruff-format" :name nil)))))))
+
+(ert-deftest compile-targets-pre-commit-falls-back-when-yaml-cannot-parse ()
+  "YAML that cannot be read or interpreted leaves hooks to the line scan."
+  (cl-letf (((symbol-function 'yaml-parse-string)
+             (lambda (&rest _) (error "invalid YAML"))))
+    (should-not (compile-targets-pre-commit--hooks-from-yaml "anything")))
+  ;; Parseable YAML of the wrong shape must not escape as an error
+  ;; either, or the whole provider would contribute nothing.
+  (cl-letf (((symbol-function 'yaml-parse-string)
+             (lambda (&rest _) '((repos . [((hooks . "not a list"))])))))
+    (should-not (compile-targets-pre-commit--hooks-from-yaml "anything"))))
+
+(ert-deftest compile-targets-pre-commit-offers-aggregate-and-hook-targets ()
+  "The two aggregate runs come first, then one target per hook.
+Every target runs in the directory holding the configuration, because
+`pre-commit' never looks for one above it."
+  (compile-targets-test--with-temp-project
+      (("notes.txt" . ""))
+    (compile-targets-test--write-pre-commit-config)
+    (let ((targets (compile-targets-pre-commit--targets default-directory)))
+      (should (equal (compile-targets-test--keys targets)
+                     '("pre-commit: run"
+                       "pre-commit: run --all-files"
+                       "pre-commit: trailing-whitespace"
+                       "pre-commit: end-of-file-fixer"
+                       "pre-commit: ruff"
+                       "pre-commit: mypy")))
+      (should (equal (compile-targets-test--command targets "pre-commit: run")
+                     "pre-commit run"))
+      (should (equal (compile-targets-test--command
+                      targets "pre-commit: run --all-files")
+                     "pre-commit run --all-files"))
+      (should (equal (compile-targets-test--command targets "pre-commit: ruff")
+                     "pre-commit run ruff"))
+      (dolist (target targets)
+        (should (equal (compile-targets-target-directory target)
+                       default-directory))
+        (should (eq (compile-targets-target-provider target) 'pre-commit))))))
+
+(ert-deftest compile-targets-pre-commit-still-offers-the-aggregates-without-a-config ()
+  "With no readable configuration, only the aggregate runs remain."
+  (compile-targets-test--with-temp-project
+      (("notes.txt" . ""))
+    (should (equal (compile-targets-test--keys
+                    (compile-targets-pre-commit--targets default-directory))
+                   '("pre-commit: run" "pre-commit: run --all-files")))))
+
+;;; The go-task provider
+
+(defconst compile-targets-test--go-task-json
+  (string-join
+   '("{\"tasks\": ["
+     "  {\"name\": \"build\", \"task\": \"build\", \"desc\": \"Build everything\","
+     "   \"aliases\": [\"b\", \"build-all\"], \"up_to_date\": false},"
+     "  {\"name\": \"pretty label\", \"task\": \"real-name\", \"desc\": \"Has a label\","
+     "   \"aliases\": []},"
+     "  {\"name\": \"ns:deploy\", \"task\": \"ns:deploy\", \"desc\": \"\", \"aliases\": []}"
+     "],"
+     " \"location\": \"/project/Taskfile.yaml\"}")
+   "\n")
+  "Captured `task --list-all --json' output from go-task 3.53.1.
+A task with a `label:' reports the label as `name' and the runnable
+name as `task', which is why the provider uses the latter.")
+
+(defconst compile-targets-test--go-task-text
+  (string-join
+   (list "task: Available tasks for this project:"
+         "* build:           Build everything      (aliases: b, build-all)"
+         ;; go-task pads the name column, so a task without a
+         ;; description is followed by spaces and nothing else.
+         (concat "* internal:" (make-string 8 ?\s))
+         "* ns:deploy:       Deploy the namespace")
+   "\n")
+  "Captured `task --list-all' output from go-task 3.53.1.")
+
+(ert-deftest compile-targets-go-task-parses-the-json-task-list ()
+  "The JSON list yields the runnable name, description and aliases."
+  (let ((tasks (compile-targets-go-task--tasks-from-json
+                compile-targets-test--go-task-json)))
+    (should (equal (mapcar (lambda (task) (plist-get task :name)) tasks)
+                   '("build" "real-name" "ns:deploy")))
+    (should (equal (mapcar (lambda (task) (plist-get task :description)) tasks)
+                   '("Build everything" "Has a label" "")))
+    (should (equal (plist-get (car tasks) :aliases) '("b" "build-all")))
+    (should (equal (plist-get (nth 2 tasks) :aliases) nil))))
+
+(ert-deftest compile-targets-go-task-ignores-a-json-output-it-cannot-use ()
+  "Empty output, other JSON and nonsense all mean \"fall back to text\"."
+  (dolist (output (list "" "not json" "{}" "{\"tasks\": {}}" nil))
+    (should-not (compile-targets-go-task--tasks-from-json output))))
+
+(ert-deftest compile-targets-go-task-parses-the-text-task-list ()
+  "The text list yields names with colons, descriptions and aliases."
+  (let ((tasks (compile-targets-go-task--tasks-from-text
+                compile-targets-test--go-task-text)))
+    (should (equal (mapcar (lambda (task) (plist-get task :name)) tasks)
+                   '("build" "internal" "ns:deploy")))
+    (should (equal (mapcar (lambda (task) (plist-get task :description)) tasks)
+                   '("Build everything" "" "Deploy the namespace")))
+    (should (equal (plist-get (car tasks) :aliases) '("b" "build-all")))))
+
+(ert-deftest compile-targets-go-task-falls-back-to-the-text-list ()
+  "go-task without the `--json' flag still yields targets.
+The JSON call fails with go-task's unsupported-flag status, and the
+text call is made with the same `--list-all' scope."
+  (compile-targets-test--with-temp-project
+      (("taskfile.dist.yaml" . "version: '3'\n"))
+    (cl-letf (((symbol-function 'compile-targets--process-output)
+               (lambda (_program args &optional _directory)
+                 (if (member "--json" args)
+                     (cons 100 "")
+                   (cons 0 compile-targets-test--go-task-text)))))
+      (should (equal (compile-targets-test--keys
+                      (compile-targets-go-task--targets default-directory))
+                     '("task: build" "task: internal" "task: ns:deploy"))))))
+
+(ert-deftest compile-targets-go-task-runs-tasks-in-the-marker-directory ()
+  "Each task becomes `task <name>', run where the Taskfile was found."
+  (compile-targets-test--with-temp-project
+      (("taskfile.dist.yaml" . "version: '3'\n"))
+    (compile-targets-test--with-process-output
+        (cons 0 compile-targets-test--go-task-json)
+      (let ((targets (compile-targets-go-task--targets default-directory)))
+        (should (equal compile-targets-test--calls
+                       (list (list "task" '("--list-all" "--json")
+                                   default-directory))))
+        (should (equal (compile-targets-test--keys targets)
+                       '("task: build" "task: real-name" "task: ns:deploy")))
+        (should (equal (compile-targets-test--command targets "task: build")
+                       "task build"))
+        (should (equal (compile-targets-target-metadata
+                        (compile-targets-test--target-with-key
+                         targets "task: build"))
+                       '(:aliases ("b" "build-all"))))
+        (dolist (target targets)
+          (should (equal (compile-targets-target-directory target)
+                         default-directory))
+          (should (eq (compile-targets-target-provider target) 'go-task)))))))
+
+;;; The providers together
+
+(ert-deftest compile-targets-discover-combines-the-bundled-providers ()
+  "Discovery asks each provider about its nearest marker directory.
+This is the wiring the individual provider tests do not cover: the
+markers, the registration and the per-provider directory choice."
+  (compile-targets-test--with-temp-project
+      ((".git/HEAD" . "ref: refs/heads/main\n")
+       ("flake.nix" . "{}\n")
+       ("prog/taskfile.dist.yaml" . "version: '3'\n")
+       ("prog/deep/notes.txt" . ""))
+    (compile-targets-test--write-pre-commit-config)
+    (let ((compile-targets-enabled-providers '(nix pre-commit go-task)))
+      (cl-letf (((symbol-function 'executable-find)
+                 (lambda (&rest _) "/bin/tool"))
+                ((symbol-function 'compile-targets--process-output)
+                 (lambda (program args &optional directory)
+                   (cond ((equal program "nix")
+                          (compile-targets-test--flake-responder
+                           program args directory))
+                         ((equal program "task")
+                          (cons 0 compile-targets-test--go-task-json))
+                         (t nil)))))
+        (let ((targets (compile-targets-discover
+                        (expand-file-name "prog/deep/" default-directory))))
+          (should (member "nix: flake check" (compile-targets-test--keys targets)))
+          (should (member "pre-commit: run" (compile-targets-test--keys targets)))
+          (should (member "task: build" (compile-targets-test--keys targets)))
+          (should (equal (compile-targets-test--sorted-keys targets)
+                         (compile-targets-test--keys targets)))
+          ;; Each provider ran in the directory its marker was found in.
+          (should (equal (compile-targets-target-directory
+                          (compile-targets-test--target-with-key
+                           targets "task: build"))
+                         (expand-file-name "prog/" default-directory)))
+          (should (equal (compile-targets-target-directory
+                          (compile-targets-test--target-with-key
+                           targets "pre-commit: run"))
+                         default-directory)))))))
 
 (provide 'compile-targets-test)
 ;;; compile-targets-test.el ends here

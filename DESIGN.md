@@ -410,6 +410,15 @@ Two deliberate details:
   `:file-handler`, and execution through `compile`, so both respect
   `default-directory` on a remote host; the tool still has to exist
   there.
+- **`nix flake show` is all-or-nothing.** A flake with one un-evaluable
+  output makes the whole call fail, and then only `nix flake check` is
+  offered. Per-output evaluation would cost a call per output and
+  evaluate more than the flake already does.
+- **`nix flake show` cannot describe `homeConfigurations`.** Home
+  Manager's output is not a standard one, so flake show reports it as a
+  single untyped entry instead of listing the configurations. Those
+  names come from one extra `nix eval --apply builtins.attrNames`,
+  which forces names only, and only when the output is present.
 
 ## 10. Testing strategy
 
@@ -444,6 +453,11 @@ whatever nixpkgs currently defaults to.
 | Ordering | alphabetical, user-controlled | `:group-function` grouping, provider-grouped sections |
 | Caching | none (fresh every run) | TTL cache, disk cache, async refresh |
 | Nix source | `nix flake show --json` | `nix eval ... attrNames` (faster, no descriptions) |
+| Nix system scope | flake show's default (the current system); other systems are listed but omitted, so `.#<name>` installables stay valid | `--all-systems` (offers installables that need remote builders) |
+| Nix configuration outputs | `nixosConfigurations` from flake show, `homeConfigurations` names from one `nix eval --apply builtins.attrNames` | offering only what flake show can describe (drops home-manager), evaluating every output with `nix eval` |
+| Nix outputs offered | `packages`, `apps`, `devShells`, `checks`, `nixosConfigurations`, `homeConfigurations` | `formatter` and `overlays` too (`nix fmt` is one keystroke, an overlay is not runnable), `legacyPackages` (a re-exported nixpkgs would flood the list) |
+| pre-commit hook source | `.pre-commit-config.yaml` via optional `yaml.el`, line scan otherwise | asking `pre-commit` at discovery time (no such subcommand); a hard `yaml` dependency |
+| go-task listing | `task --list-all --json`, text fallback | `task --list` (hides undocumented tasks), reading the Taskfile (YAML, includes, templating: reimplementing go-task) |
 | Argv quoting | narrow quoter over `shell-quote-argument` | raw `shell-quote-argument` (escapes `#` and `:`, noisy annotations) |
 | Repository location | its own repository, `github.com/four-leaf-clover-uk/compile-targets` | vendoring the package inside a configuration repo |
 | Developer task file | `taskfile.dist.yaml`, with a git-ignored `taskfile.yaml` for personal overrides | `Taskfile.yml` (upstream default, no local-override story); a `Makefile` |

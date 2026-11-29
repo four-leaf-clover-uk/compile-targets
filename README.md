@@ -12,10 +12,11 @@ M-x compile-targets-run
 ;; task: test                Run the test suite
 ```
 
-> **Status: pre-alpha (P1).** Discovery, execution and the packaging are
-> in place and tested; the three bundled providers are still stubs, so
-> `compile-targets-run` reports no targets until P2 lands. See
-> [`PROGRESS.md`](PROGRESS.md) for exactly what works today.
+> **Status: pre-alpha (P2).** Discovery, execution and the three bundled
+> providers (`nix`, `pre-commit`, `go-task`) work and are tested. The
+> `make` provider, the target list buffer and the Embark actions are
+> still to come; see [`PROGRESS.md`](PROGRESS.md) for exactly what works
+> today.
 
 ## Why not a menu?
 
@@ -40,8 +41,8 @@ Everything else is deliberately borrowed rather than reinvented:
 - [dash](https://github.com/magnars/dash.el) and
   [s](https://github.com/magnars/s.el)
 - [yaml.el](https://github.com/alexmurray/yaml.el) *optionally* — only
-  used by the `pre-commit` provider for exact hook parsing, with a
-  regex-based fallback when it is absent
+  used by the `pre-commit` provider, to read hook names as well as hook
+  ids; without it a line-based scan reads the ids
 - Per provider: the tool itself (`nix`, `pre-commit`, `task`, …). A
   missing tool means that provider contributes no targets; nothing
   breaks.
@@ -138,9 +139,18 @@ directories (`nix`, `task`) or only looks at the current one
 
 | Provider | Marker file | Targets |
 | --- | --- | --- |
-| `nix` | `flake.nix` | `nix flake check`, `nix build .#<package>`, `nix run .#<app>`, `nix build .#checks.<system>.<name>`, `nixosConfigurations.<name>`, `homeConfigurations.<name>` |
+| `nix` | `flake.nix` | `nix flake check`, `nix build .#<package>`, `nix run .#<app>`, `nix develop .#<name> --command true`, `nix build .#checks.<system>.<name>`, `nixosConfigurations.<name>`, `homeConfigurations.<name>` |
 | `pre-commit` | `.pre-commit-config.yaml` | `pre-commit run --all-files`, `pre-commit run` (staged), one target per hook |
 | `go-task` | `Taskfile.yml`, `Taskfile.yaml`, `taskfile.yml`, `taskfile.yaml`, and their `.dist` forms | one target per task, including `namespace:task` |
+
+`nix flake check` is offered even when the flake cannot be evaluated,
+because that is exactly when you want to run it. The `nix` provider
+costs one `nix flake show --json` per invocation, plus one quick
+`nix eval` when the flake has a `homeConfigurations` output — nix
+cannot describe home-manager configurations itself. `go-task` runs
+`task --list-all --json`, so undocumented tasks are offered too, and
+`pre-commit` runs nothing at discovery time: hook ids are read from the
+configuration file.
 
 Enable or disable providers with:
 
