@@ -251,15 +251,17 @@ configuration loads Embark later (it is idempotent too). The
 | `E` | Export the candidates to a `compile-targets-list` buffer |
 
 `C-. (embark-act)` works on a line of the list buffer as well, because a
-candidate resolves back to its target — the target travels in a text
-property, so it survives into `embark-collect` and export buffers.
+candidate resolves back to its target: the target travels in a text
+property, so it survives into `embark-collect` and export buffers, and
+the targets of the last prompt are remembered for the case where a
+completion UI hands the action a bare candidate string.
 
 Two deliberate details: `RET` is registered in
 `embark-default-action-overrides` so that it runs the target in the
 minibuffer too, where Embark would otherwise replay the command that
-opened it (drop that entry if you prefer the replay); and actions that
-need the target report a `user-error` rather than guessing when a
-completion UI has stripped the properties.
+opened it (drop that entry if you prefer the replay); and the actions
+work after Embark has quit the minibuffer, which it does by default
+before running an action.
 
 **project.el.** The project root is resolved through a single
 defcustom, so other project solutions are supported by setting

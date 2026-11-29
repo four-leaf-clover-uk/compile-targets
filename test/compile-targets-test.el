@@ -216,6 +216,23 @@ string, which is what the session alist is for."
                (lambda (&rest _) "nix: build .#emacs")))
       (should (eq (compile-targets-read (list target)) target)))))
 
+(ert-deftest compile-targets-session-outlives-the-prompt ()
+  "Candidates still resolve after `completing-read' has returned.
+Embark quits the minibuffer before it runs an action
+\(`embark-quit-after-action' defaults to t), so a session bound around
+the prompt would already be gone when the action resolves its
+candidate."
+  (let ((target (compile-targets-target-create
+                 :key "nix: build .#emacs"
+                 :command '("nix" "build" ".#emacs")
+                 :directory "/tmp/"
+                 :provider 'nix)))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) "nix: build .#emacs")))
+      (should (eq (compile-targets-read (list target)) target)))
+    (should (eq (compile-targets--session-target "nix: build .#emacs")
+                target))))
+
 ;;; Annotations
 
 (ert-deftest compile-targets-annotate-describes-known-candidates ()
@@ -651,7 +668,8 @@ producing a line that cannot be run."
 (ert-deftest compile-targets-embark-actions-use-a-target-without-running-it ()
   "Insert and copy work off the candidate's property alone.
 No completion session is bound here, which is the collect-buffer case."
-  (let ((candidate (compile-targets--candidate
+  (let ((compile-targets--session nil)
+        (candidate (compile-targets--candidate
                     (compile-targets-test--make-target
                      "demo: test" '("demo" "test")))))
     (with-temp-buffer
@@ -660,6 +678,19 @@ No completion session is bound here, which is the collect-buffer case."
     (let ((kill-ring nil))
       (compile-targets-embark-copy candidate)
       (should (equal (car kill-ring) "demo test")))))
+
+(ert-deftest compile-targets-embark-actions-work-after-the-prompt-is-gone ()
+  "Embark quits the minibuffer before it runs an action.
+What the action receives is a bare candidate string, so the session has
+to outlive the prompt for `i', `w' and the rest to find the target."
+  (let ((target (compile-targets-test--make-target
+                 "demo: test" '("demo" "test"))))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) "demo: test")))
+      (compile-targets-read (list target)))
+    (with-temp-buffer
+      (compile-targets-embark-insert "demo: test")
+      (should (equal (buffer-string) "demo test")))))
 
 ;;; Provider test helpers
 

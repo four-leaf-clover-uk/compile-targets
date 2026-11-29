@@ -198,12 +198,18 @@ A list is treated as argv and shell-quoted."
       (s-join " " (--map (compile-targets--quote-argument it) command)))))
 
 (defvar compile-targets--session nil
-  "Alist of candidate string to `compile-targets-target'.
-Bound around the active `completing-read' so annotators and Embark
-actions can resolve a candidate back to its target when the candidate
-comes back without its text property, which happens whenever the
-completion UI returns what the user typed rather than the candidate
-string from the collection.")
+  "Alist of candidate string to `compile-targets-target' for the last read.
+This is deliberately a global set by `compile-targets-read' rather than
+a binding around `completing-read'.  Embark quits the minibuffer before
+it runs an action -- `embark-quit-after-action' defaults to t, and
+`embark--quit-and-run' calls `minibuffer-quit-recursive-edit' first --
+so by the time `i', `w' or an action of our own resolves its candidate
+a dynamic binding would already be gone.  A completion UI is also free
+to hand the action a plain string without the candidate's text
+property, which is the other half of the reason this exists.
+
+The list is replaced by every `compile-targets-read', so it only ever
+describes the most recent prompt.")
 
 (defun compile-targets--candidate (target)
   "Return TARGET's completion candidate.
@@ -218,8 +224,9 @@ is what `compile-targets-history' and the session alist look up."
 (defun compile-targets--session-target (candidate)
   "Return the target CANDIDATE stands for, if any.
 CANDIDATE is a completion candidate: `compile-targets--candidate' puts
-the target on its text property, and the session alist maps a bare
-string back to the target when the property did not survive."
+the target on its text property, and the session alist
+\(`compile-targets--session') maps a bare string back to the target when
+the property did not survive."
   (when (stringp candidate)
     (or (and (> (length candidate) 0)
              (get-text-property 0 'compile-targets-target candidate))
@@ -285,12 +292,16 @@ target; it is the only place the whole target is spelled out."
   "Prompt for one of TARGETS and return it.
 TARGETS is a list of `compile-targets-target' structs; the completion
 candidates are their `key' slots, carrying the target itself so
-annotators and Embark can resolve them back."
-  (let* ((compile-targets--session
-          (-map (lambda (target)
-                  (cons (compile-targets--candidate target) target))
-                targets))
-         (completion-extra-properties
+annotators and Embark can resolve them back.
+
+The candidates are recorded in `compile-targets--session' first, so they
+still resolve after the prompt is gone -- which is when Embark runs an
+action on one of them."
+  (setq compile-targets--session
+        (-map (lambda (target)
+                (cons (compile-targets--candidate target) target))
+              targets))
+  (let* ((completion-extra-properties
           '(:category compile-target
             :annotation-function compile-targets-annotate
             :display-sort-function identity))

@@ -169,7 +169,10 @@ Enough history to tell intent from accident:
 - `compile-targets--candidate` (P3) — the key propertized with the target
   on a `compile-targets-target` text property, and
   `compile-targets--session-target`, which resolves a candidate from that
-  property first and from the session alist second
+  property first and from the session alist second. The session is a
+  **global** set by `compile-targets-read', not a binding around
+  `completing-read': Embark quits the minibuffer before it runs an
+  action, so a binding would already be gone (see the findings below).
 - `compile-targets-describe-target` (P3) — provider, command, directory
   and provider metadata in a `*Compile Target*` buffer
 - `compile-targets-marginalia-setup` + the load-time optional `require`
@@ -246,7 +249,7 @@ Two behaviours worth knowing, both recorded in `DESIGN.md`:
 make would only produce after evaluating `include`/`$(eval)`/`ifeq` are
 missing or doubled; `DESIGN.md` §9 records exactly which.
 
-Tests: `test/compile-targets-test.el`, 56 `ert-deftest`s. Besides the
+Tests: `test/compile-targets-test.el`, 58 `ert-deftest`s. Besides the
 P0 coverage (command quoting, registry replace/available filtering,
 provider self-registration, the reader, annotations, project root
 detection) they cover the process helper (output, non-zero exit status,
@@ -261,13 +264,15 @@ fallback, pre-commit's optional-`yaml.el` path, which makefile shape
 wins), execution (command string, directory, `compile-history`,
 `compile-targets--last-target`, re-run reuses the directory, re-run
 before anything has run), candidates (the property, the session
-fallback for a typed key), the describe buffer, the list buffer (rows,
-truncated cells, run, the empty listing, refresh rediscovers from the
-buffer's directory, the command and its no-targets error) and Embark
-(setup and its idempotence, the exporter, the target finder,
-insert/copy). The two Embark tests that need Embark itself are skipped
-when it is not installed, which is why the count above is 54 passed + 2
-skipped in a shell without it and 56 passed in the flake's Emacs.
+fallback for a typed key, and resolution *after* the prompt has
+returned, which is the Embark case), the describe buffer, the list
+buffer (rows, truncated cells, run, the empty listing, refresh
+rediscovers from the buffer's directory, the command and its no-targets
+error) and Embark (setup and its idempotence, the exporter, the target
+finder, insert/copy while the prompt is open, and an action after it has
+gone). The two Embark tests that need Embark itself are skipped when it
+is not installed, which is why the count above is 56 passed + 2 skipped
+in a shell without it and 58 passed in the flake's Emacs.
 
 Fixtures use `compile-targets-test--with-temp-project` (dotted-pair
 alist, quoted internally) and `compile-targets-test--with-process-output`
@@ -428,10 +433,23 @@ they are garbage-collectable. Use the dev shell.
 - **An optional integration has to byte-compile without its package.**
   MELPA byte-compiles with only `Package-Requires` installed, so a
   top-level `(require 'embark)` in `compile-targets-embark.el` would fail
-  the build. Embark's variables are declared with valueless `defvar`s and
+  the build.  Embark's variables are declared with valueless `defvar`s and
   its keymap is built inside `compile-targets-embark-setup`, and the
   flake's Emacs carries `embark` only so the integration's tests run
   instead of being skipped.
+- **Embark quits the minibuffer before it runs an action.**
+  `embark-quit-after-action` defaults to `t`, and `embark--quit-and-run`
+  calls `minibuffer-quit-recursive-edit` and then runs the action from
+  `embark--run-after-command`, so by the time `i`, `w` or one of our own
+  actions resolves its candidate the `let` around `completing-read` has
+  already been unwound.  On top of that, a completion UI may hand over a
+  bare string: vertico's selected candidate is a `substring` of the
+  minibuffer contents, with no text properties.  Both halves of the
+  resolution failed at once in real use, and no test saw it because every
+  test resolved its candidate *inside* the prompt.  The session is
+  therefore a global that each `compile-targets-read` replaces, and there
+  is a regression test that resolves a plain candidate string after the
+  read has returned.
 
 ## Where the original brief stands
 
@@ -507,7 +525,7 @@ Last run in this repository, after P3:
 | Flake eval | `nix flake check --no-build` | pass |
 | Checks | `nix flake check` (tests, package-lint, byte-compile, hooks) | pass, "all checks passed!" |
 | Hooks | `nix build .#checks.…pre-commit` | pass (nixfmt, statix, deadnix, typos, package-lint, ert, hygiene) |
-| ERT | 56/56 in the flake's Emacs | pass, 0 skipped (Embark installed) |
+| ERT | 58/58 in the flake's Emacs | pass, 0 skipped (Embark installed) |
 | Byte-compile | `byte-compile-error-on-warn` on the seven package files | pass |
 | package-lint | main file only (providers and integrations covered by byte-compile) | pass |
 | Task file | `task check` (compile + lint + test) | pass |
@@ -519,9 +537,13 @@ shell until the flake change is rebuilt: setup registers the keymap,
 exporter, default action and finder exactly once even when called twice;
 the keymap's parent is `embark-general-map` and `RET` is
 `compile-targets-embark-run`; a candidate resolves through its property
-and, with the property stripped, through the session alist; the exporter
-fills `*Compile Targets*` in `compile-targets-list-mode` and drops a
-candidate it cannot resolve.
+and, with the property stripped, through the session alist *after* the
+read has returned; the exporter fills `*Compile Targets*` in
+`compile-targets-list-mode` and drops a candidate it cannot resolve.
+The first interactive trial found the opposite: with Embark quitting the
+minibuffer before the action ran, and with a completion UI handing over a
+property-less candidate, neither path resolved — hence the session
+rewrite described in the findings.
 
 Manual checks against the real tools (no fixtures) after P2:
 

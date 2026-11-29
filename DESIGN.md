@@ -361,10 +361,22 @@ stripped.
 ```
 
 Resolution is `compile-targets--session-target`: the property first, the
-session alist second. That order is what makes the target survive into an
-`embark-collect` buffer, which outlives the `completing-read` whose
-dynamic binding the alist lives in, while still resolving the bare string
-a completion UI returns when the user typed the key in full.
+session alist second. The property is what survives into an
+`embark-collect` or export buffer, which outlives the prompt that
+produced it.
+
+The alist is deliberately a **global** set by `compile-targets-read',
+not a binding around `completing-read', and that is the least obvious
+decision in this file. Embark quits the minibuffer before running an
+action -- `embark-quit-after-action' defaults to t, and
+`embark--quit-and-run' calls `minibuffer-quit-recursive-edit' first --
+so by the time `i', `w' or an action of our own resolves its candidate
+the prompt has unwound and a dynamic binding would be gone. A completion
+UI is also free to hand the action a plain string: vertico's selected
+candidate is a `substring' of the minibuffer contents, with no text
+properties at all. Both halves failed at once the first time this was
+tried interactively, which is why the session outlives the prompt and
+why it is replaced by every read rather than cleared.
 
 The integration lives in `compile-targets-embark.el`, and the core
 requires it after the optional `(require 'embark nil t)` and then calls
@@ -482,14 +494,13 @@ Two deliberate details:
   on purpose, since neither can be run by name. The alternative,
   `make -qp`, executes `$(shell …)` during discovery and keeps no
   comments; see the decision log.
-- **Embark actions need the candidate's text property.** The target
-  travels on the candidate string, which is what makes it survive into
-  an `embark-collect` buffer; a completion UI or a copy into a fresh
-  buffer that drops text properties leaves the actions unable to resolve
-  the target, and they say so with a `user-error` instead of running
-  something else. The session alist covers everything the minibuffer
-  returns, typed keys included; nothing can cover a bare string from
-  another buffer.
+- **An Embark action needs a candidate from the last prompt.** The
+  target travels on the candidate string, and a bare string resolves
+  through the session of the most recent `compile-targets-read'.  A
+  candidate copied out of an old collect buffer therefore resolves to
+  the last prompt's target when its key is still there, and to nothing
+  when the project has moved on; the actions say so with a `user-error`
+  rather than running something else.
 
 ## 10. Testing strategy
 
@@ -538,6 +549,7 @@ whatever nixpkgs currently defaults to.
 | List buffer refresh | rediscover from the buffer's directory | reprinting the snapshot (goes stale); leaving `g` as `revert-buffer` (Embark remaps it in a buffer it exported) |
 | Embark integration | its own file, loaded by the core after the optional `require`, declaring what it uses | inline in the core (an optional integration in the presentation section); a file that `require`s the core back (a recursive `require`) |
 | Embark `RET` | also registered in `embark-default-action-overrides` | Embark's default of replaying `compile-targets-run`, which takes two `RET`s to run a target |
+| Candidate resolution | the text property first, then the session of the last `compile-targets-read`, kept in a global | a binding around `completing-read` (gone before Embark runs the action, since it quits the minibuffer first) |
 
 ## 12. Roadmap
 
