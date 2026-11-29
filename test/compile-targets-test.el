@@ -29,6 +29,10 @@
 (require 'compile-targets-pre-commit)
 (require 'compile-targets-go-task)
 (require 'compile-targets-make)
+;; Likewise the list buffer, which is an autoloaded entry point, and the
+;; Embark integration, which the core loads only when Embark is present.
+(require 'compile-targets-list)
+(require 'compile-targets-embark)
 
 (defmacro compile-targets-test--with-temp-project (files &rest body)
   "Create a temporary directory containing FILES and evaluate BODY in it.
@@ -184,6 +188,34 @@ depend on no other test having loaded them already."
       (should (eq (compile-targets-read (list target)) target))
       (should (equal candidate "nix: build .#emacs")))))
 
+(ert-deftest compile-targets-candidate-carries-its-target ()
+  "A candidate is the target's key with the target on its text property.
+That property is what keeps a target resolvable in an Embark collect
+buffer, long after the session that produced it is gone."
+  (let* ((target (compile-targets-target-create
+                  :key "nix: build .#emacs"
+                  :command '("nix" "build" ".#emacs")
+                  :directory "/tmp/"
+                  :provider 'nix))
+         (candidate (compile-targets--candidate target)))
+    (should (equal candidate "nix: build .#emacs"))
+    (should (eq (compile-targets--session-target candidate) target))
+    (should-not (compile-targets--session-target
+                 (substring-no-properties candidate)))))
+
+(ert-deftest compile-targets-read-resolves-a-candidate-the-user-typed ()
+  "A candidate that came back without its property still resolves.
+A completion UI that returns what the user typed hands back a bare
+string, which is what the session alist is for."
+  (let ((target (compile-targets-target-create
+                 :key "nix: build .#emacs"
+                 :command '("nix" "build" ".#emacs")
+                 :directory "/tmp/"
+                 :provider 'nix)))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) "nix: build .#emacs")))
+      (should (eq (compile-targets-read (list target)) target)))))
+
 ;;; Annotations
 
 (ert-deftest compile-targets-annotate-describes-known-candidates ()
@@ -202,6 +234,30 @@ depend on no other test having loaded them already."
                     (compile-targets-annotate-command "task: test"))
                    "  task test"))
     (should-not (compile-targets-annotate "unknown: candidate"))))
+
+;;; Describing
+
+(ert-deftest compile-targets-describe-target-spells-everything-out ()
+  "The describe buffer shows the command, the directory and the metadata."
+  (let ((target (compile-targets-target-create
+                 :key "go-task: test"
+                 :command '("task" "test")
+                 :directory "/tmp/"
+                 :provider 'go-task
+                 :description "Run the test suite"
+                 :metadata '(:aliases ("t")))))
+    (unwind-protect
+        (progn
+          (compile-targets-describe-target target)
+          (with-current-buffer "*Compile Target*"
+            (let ((text (buffer-string)))
+              (should (string-match-p "go-task: test" text))
+              (should (string-match-p "task test" text))
+              (should (string-match-p "/tmp/" text))
+              (should (string-match-p "Run the test suite" text))
+              (should (string-match-p "aliases: +(\"t\")" text)))))
+      (when (get-buffer "*Compile Target*")
+        (kill-buffer "*Compile Target*")))))
 
 ;;; Project root
 
@@ -399,6 +455,211 @@ directory is pinned to the marker directory."
   "There is nothing to re-run until a target has been run once."
   (let ((compile-targets--last-target nil))
     (should-error (compile-targets-rerun-last) :type 'user-error)))
+
+;;; The list buffer
+
+(defun compile-targets-test--make-target (key command &optional directory)
+  "Return a target with KEY, COMMAND and DIRECTORY.
+DIRECTORY defaults to \"/tmp/\", a directory no test writes to.  The
+provider is `demo' and the description matches the key, so a listing
+test can tell the columns apart."
+  (compile-targets-target-create
+   :key key
+   :command command
+   :directory (or directory "/tmp/")
+   :provider 'demo
+   :description (concat "About " key)))
+
+(defun compile-targets-test--list-buffer (targets &optional directory)
+  "Return a `compile-targets-list-mode' buffer showing TARGETS.
+DIRECTORY, when given, becomes the buffer's `default-directory', which
+is where refreshing rediscovers from."
+  (let ((buffer (generate-new-buffer " *compile-targets-test-list*")))
+    (with-current-buffer buffer
+      (compile-targets-list-mode)
+      (when directory
+        (setq default-directory directory))
+      (compile-targets-list--print targets))
+    buffer))
+
+(ert-deftest compile-targets-list-shows-each-targets-own-data ()
+  "A row carries the key, the description, the command and the directory.
+The entry id is the target struct, which is what the commands on the row
+act on."
+  (let* ((directory (file-name-as-directory
+                     (make-temp-file "compile-targets-list-" t)))
+         (target (compile-targets-test--make-target
+                  "make: check" '("make" "check") directory))
+         buffer)
+    (unwind-protect
+        (progn
+          (setq buffer (compile-targets-test--list-buffer (list target)))
+          (with-current-buffer buffer
+            (should (derived-mode-p 'compile-targets-list-mode))
+            (should (equal (mapcar #'car tabulated-list-entries)
+                           (list target)))
+            (let ((cells (cadr (car tabulated-list-entries))))
+              (should (equal (aref cells 0) "make: check"))
+              (should (equal (aref cells 1) "About make: check"))
+              (should (equal (aref cells 2) "make check"))
+              (should (equal (aref cells 3)
+                             (abbreviate-file-name directory))))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer))
+      (delete-directory directory t))))
+
+(ert-deftest compile-targets-list-truncates-long-cells ()
+  "A long value is cut to its column, so the columns stay lined up.
+The full value is still one `D' away."
+  (let* ((target (compile-targets-target-create
+                  :key (make-string 80 ?k)
+                  :command (list (make-string 80 ?c))
+                  :directory "/tmp/"
+                  :provider 'demo
+                  :description (make-string 80 ?d)))
+         (cells (cadr (car (compile-targets-list--entries (list target))))))
+    (dolist (index '(0 1 2))
+      (should (= (string-width (aref cells index))
+                 compile-targets-list--column-width))
+      (should (string-suffix-p "…" (aref cells index))))
+    (should (equal (aref cells 3) "/tmp/"))))
+
+(ert-deftest compile-targets-list-run-runs-the-target-at-point ()
+  "The row under point is handed to the ordinary execution path."
+  (let* ((target (compile-targets-test--make-target
+                  "demo: test" '("demo" "test")))
+         (buffer (compile-targets-test--list-buffer (list target)))
+         executed)
+    (unwind-protect
+        (with-current-buffer buffer
+          (goto-char (point-min))
+          (search-forward "demo: test")
+          (cl-letf (((symbol-function 'compile-targets--execute)
+                     (lambda (target) (setq executed target))))
+            (compile-targets-list-run))
+          (should (eq executed target)))
+      (kill-buffer buffer))))
+
+(ert-deftest compile-targets-list-run-complains-when-the-line-has-no-target ()
+  "A listing with nothing in it says so instead of compiling nil."
+  (let ((buffer (compile-targets-test--list-buffer nil)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (goto-char (point-min))
+          (should-error (compile-targets-list-run) :type 'user-error))
+      (kill-buffer buffer))))
+
+(ert-deftest compile-targets-list-refresh-rediscovers-from-its-directory ()
+  "Refreshing asks discovery about the directory the listing came from,
+not about the buffer, which visits no file."
+  (compile-targets-test--with-temp-project
+      (("notes.txt" . ""))
+    (let* ((stale (compile-targets-test--make-target
+                   "demo: old" '("demo" "old")))
+           (fresh (compile-targets-test--make-target
+                   "demo: new" '("demo" "new")))
+           (buffer (compile-targets-test--list-buffer
+                    (list stale) default-directory))
+           asked)
+      (unwind-protect
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'compile-targets-discover)
+                       (lambda (&optional directory)
+                         (setq asked directory)
+                         (list fresh))))
+              (compile-targets-list-refresh))
+            (should (equal asked default-directory))
+            (should (equal (mapcar #'car tabulated-list-entries)
+                           (list fresh))))
+        (kill-buffer buffer)))))
+
+(ert-deftest compile-targets-list-shows-what-discovery-found ()
+  "The command lists the targets of the current context."
+  (let ((target (compile-targets-test--make-target
+                 "demo: test" '("demo" "test"))))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'compile-targets-discover)
+                     (lambda (&optional _directory) (list target))))
+            (compile-targets-list))
+          (with-current-buffer "*Compile Targets*"
+            (should (equal (mapcar #'car tabulated-list-entries)
+                           (list target)))))
+      (when (get-buffer "*Compile Targets*")
+        (kill-buffer "*Compile Targets*")))))
+
+(ert-deftest compile-targets-list-complains-when-nothing-is-found ()
+  "An empty discovery is a `user-error', as it is for `compile-targets-run'."
+  (cl-letf (((symbol-function 'compile-targets-discover)
+             (lambda (&optional _directory) nil)))
+    (should-error (compile-targets-list) :type 'user-error)))
+
+;;; Embark
+
+(ert-deftest compile-targets-embark-setup-registers-the-target-type ()
+  "Setup adds the actions, the exporter, the default action and the finder.
+It is idempotent, so it does not matter whether Embark was loaded before
+`compile-targets' or after it."
+  (skip-unless (require 'embark nil t))
+  (compile-targets-embark-setup)
+  (compile-targets-embark-setup)
+  (should (equal (alist-get 'compile-target embark-keymap-alist)
+                 '(compile-targets-embark-keymap)))
+  (should (eq (alist-get 'compile-target embark-exporters-alist)
+              'compile-targets-embark-export))
+  (should (eq (alist-get 'compile-target embark-default-action-overrides)
+              'compile-targets-embark-run))
+  (should (= 1 (cl-count 'compile-targets-embark-target-at-point
+                         embark-target-finders)))
+  (should (eq (keymap-lookup compile-targets-embark-keymap "RET")
+              'compile-targets-embark-run))
+  (should (eq (keymap-parent compile-targets-embark-keymap)
+              embark-general-map)))
+
+(ert-deftest compile-targets-embark-export-produces-the-list-buffer ()
+  "Exporting candidates yields the same buffer the list command does.
+Candidates that no longer resolve to a target are dropped instead of
+producing a line that cannot be run."
+  (skip-unless (require 'embark nil t))
+  (let ((target (compile-targets-test--make-target
+                 "demo: build" '("demo" "build"))))
+    (unwind-protect
+        (progn
+          (compile-targets-embark-export
+           (list (compile-targets--candidate target) "gone: no such target"))
+          (with-current-buffer "*Compile Targets*"
+            (should (derived-mode-p 'compile-targets-list-mode))
+            (should (equal (mapcar #'car tabulated-list-entries)
+                           (list target)))))
+      (when (get-buffer "*Compile Targets*")
+        (kill-buffer "*Compile Targets*")))))
+
+(ert-deftest compile-targets-embark-finds-the-target-on-a-list-line ()
+  "The finder turns the row under point back into a `compile-target'."
+  (let* ((target (compile-targets-test--make-target
+                  "demo: test" '("demo" "test")))
+         (buffer (compile-targets-test--list-buffer (list target))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (goto-char (point-min))
+          (search-forward "demo: test")
+          (let ((found (compile-targets-embark-target-at-point)))
+            (should (eq (car found) 'compile-target))
+            (should (eq (compile-targets--session-target (cdr found)) target))))
+      (kill-buffer buffer))))
+
+(ert-deftest compile-targets-embark-actions-use-a-target-without-running-it ()
+  "Insert and copy work off the candidate's property alone.
+No completion session is bound here, which is the collect-buffer case."
+  (let ((candidate (compile-targets--candidate
+                    (compile-targets-test--make-target
+                     "demo: test" '("demo" "test")))))
+    (with-temp-buffer
+      (compile-targets-embark-insert candidate)
+      (should (equal (buffer-string) "demo test")))
+    (let ((kill-ring nil))
+      (compile-targets-embark-copy candidate)
+      (should (equal (car kill-ring) "demo test")))))
 
 ;;; Provider test helpers
 

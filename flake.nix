@@ -60,6 +60,8 @@
         "compile-targets-pre-commit.el"
         "compile-targets-go-task.el"
         "compile-targets-make.el"
+        "compile-targets-list.el"
+        "compile-targets-embark.el"
       ];
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
@@ -96,9 +98,13 @@
 
           # One Emacs carrying the package's runtime dependencies and the
           # linting tooling, so checks, hooks and `task' all agree.
+          # `embark' is not a package dependency: it is here so that the
+          # optional integration in `compile-targets-embark.el' is
+          # byte-compiled and its tests run instead of skipped.
           emacs = emacsPackages.withPackages (
             epkgs: with epkgs; [
               dash
+              embark
               package-lint
               s
             ]

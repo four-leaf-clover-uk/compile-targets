@@ -12,11 +12,11 @@ M-x compile-targets-run
 ;; task: test                Run the test suite
 ```
 
-> **Status: pre-alpha (P2).** Discovery, execution and the three bundled
-> providers (`nix`, `pre-commit`, `go-task`) work and are tested. The
-> `make` provider, the target list buffer and the Embark actions are
-> still to come; see [`PROGRESS.md`](PROGRESS.md) for exactly what works
-> today.
+> **Status: pre-alpha (P3).** Discovery, execution, the four bundled
+> providers (`nix`, `pre-commit`, `go-task`, `make`), the target list
+> buffer and the Embark actions all work and are tested. CI, the MELPA
+> submission and the ECA skills are still to come; see
+> [`PROGRESS.md`](PROGRESS.md) for exactly what works today.
 
 ## Why not a menu?
 
@@ -43,6 +43,10 @@ Everything else is deliberately borrowed rather than reinvented:
 - [yaml.el](https://github.com/alexmurray/yaml.el) *optionally* — only
   used by the `pre-commit` provider, to read hook names as well as hook
   ids; without it a line-based scan reads the ids
+- [Marginalia](https://github.com/minad/marginalia) and
+  [Embark](https://github.com/oantolin/embark) *optionally* —
+  annotations and actions respectively; neither is needed for anything
+  else
 - Per provider: the tool itself (`nix`, `pre-commit`, `task`, …). A
   missing tool means that provider contributes no targets; nothing
   breaks.
@@ -98,10 +102,34 @@ suggestion for the project-scoped binding.
 | Command | Purpose |
 | --- | --- |
 | `M-x compile-targets-run` | Discover targets for the current file and run one |
+| `M-x compile-targets-list` | List the discovered targets in a buffer of their own |
 | `M-x compile-targets-rerun-last` | Re-run the last target in its original directory |
 
 With a prefix argument (`C-u`), targets are rediscovered — there is no
 cache, so this is only meaningful once an opt-in cache exists.
+
+### Browsing targets
+
+`M-x compile-targets-list` shows the same targets in a
+`tabulated-list-mode` buffer: one row per target, carrying the
+description its provider gave it, the command exactly as `compile` will
+receive it, and the directory it runs in. The listing follows the same
+discovery rule as `compile-targets-run`, and sorting is by column.
+
+| Key | Purpose |
+| --- | --- |
+| `RET` | Run the target on this line |
+| `D` | Describe it: provider, command, directory, metadata |
+| `g` | Redisplay, rediscovering the targets |
+| `q` | Bury the buffer |
+
+Long keys, descriptions and commands are cut to their column so the
+listing stays lined up; `D` shows them in full.
+
+Refreshing runs discovery again rather than reprinting, so the listing
+follows edits to a `Makefile` or a flake. The buffer is also what
+`embark-export` produces, so exporting candidates and listing them
+explicitly end up in the same place with the same bindings.
 
 ## Where targets come from
 
@@ -207,10 +235,31 @@ builtin annotation and no annotation. If your configuration loads
 Marginalia after `compile-targets`, call
 `compile-targets-marginalia-setup` yourself (it is idempotent).
 
-**Embark.** Targets are ordinary completion candidates, so
-`embark-collect` and `embark-export` already work; a dedicated target
-type with actions (insert command, copy, `dired`, describe, export to a
-list buffer) is planned for P3.
+**Embark.** Registered automatically when `compile-targets` loads with
+Embark already present; call `compile-targets-embark-setup` if your
+configuration loads Embark later (it is idempotent too). The
+`compile-target` category then has actions that act on a target
+*without* running it:
+
+| Key | Action |
+| --- | --- |
+| `RET` | Run the target |
+| `i` | Insert its command at point |
+| `w` | Copy its command to the kill ring |
+| `d` | Open Dired at the directory it runs in |
+| `D` | Describe it |
+| `E` | Export the candidates to a `compile-targets-list` buffer |
+
+`C-. (embark-act)` works on a line of the list buffer as well, because a
+candidate resolves back to its target — the target travels in a text
+property, so it survives into `embark-collect` and export buffers.
+
+Two deliberate details: `RET` is registered in
+`embark-default-action-overrides` so that it runs the target in the
+minibuffer too, where Embark would otherwise replay the command that
+opened it (drop that entry if you prefer the replay); and actions that
+need the target report a `user-error` rather than guessing when a
+completion UI has stripped the properties.
 
 **project.el.** The project root is resolved through a single
 defcustom, so other project solutions are supported by setting

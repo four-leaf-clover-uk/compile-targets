@@ -30,9 +30,17 @@
 ;; in the directory their marker file was found in, so `next-error',
 ;; `recompile' and the compilation hooks all apply.
 ;;
+;; `compile-targets-list' browses the same targets in a
+;; `tabulated-list-mode' buffer, which is also where `embark-export'
+;; puts them.
+;;
 ;; Marginalia is integrated when it is loaded: the `compile-target'
 ;; completion category maps to `compile-targets-annotate', and
 ;; `marginalia-cycle' can additionally show the raw shell command.
+;;
+;; Embark is integrated from `compile-targets-embark', which is loaded
+;; when Embark is available: the category gets actions that use a target
+;; without running it, and an exporter into the list buffer.
 ;;
 ;; Discovery asks each enabled provider about the directories its
 ;; marker files were found in: it walks up from the directory of the
@@ -55,6 +63,7 @@
 (require 'subr-x)
 
 (declare-function vc-root-dir "vc")
+(declare-function compile-targets-embark-setup "compile-targets-embark")
 
 (defgroup compile-targets nil
   "Discover and run compile targets in a directory or project."
@@ -190,12 +199,31 @@ A list is treated as argv and shell-quoted."
 
 (defvar compile-targets--session nil
   "Alist of candidate string to `compile-targets-target'.
-Bound around the active `completing-read' so annotators can resolve a
-candidate back to its target.")
+Bound around the active `completing-read' so annotators and Embark
+actions can resolve a candidate back to its target when the candidate
+comes back without its text property, which happens whenever the
+completion UI returns what the user typed rather than the candidate
+string from the collection.")
+
+(defun compile-targets--candidate (target)
+  "Return TARGET's completion candidate.
+The candidate is the target's `key' carrying TARGET in the
+`compile-targets-target' text property, so the target survives in
+buffers that outlive the completion session -- an Embark collect or
+export buffer -- while still comparing `equal' to the plain key, which
+is what `compile-targets-history' and the session alist look up."
+  (propertize (compile-targets-target-key target)
+              'compile-targets-target target))
 
 (defun compile-targets--session-target (candidate)
-  "Return the target for CANDIDATE in the current session, if any."
-  (cdr (assoc candidate compile-targets--session)))
+  "Return the target CANDIDATE stands for, if any.
+CANDIDATE is a completion candidate: `compile-targets--candidate' puts
+the target on its text property, and the session alist maps a bare
+string back to the target when the property did not survive."
+  (when (stringp candidate)
+    (or (and (> (length candidate) 0)
+             (get-text-property 0 'compile-targets-target candidate))
+        (cdr (assoc candidate compile-targets--session)))))
 
 (defun compile-targets-annotate (candidate)
   "Return a completion annotation for CANDIDATE.
@@ -213,6 +241,38 @@ Marginalia annotator for the `compile-target' category."
     (concat "  " (propertize (compile-targets--command-string target)
                              'face 'font-lock-string-face))))
 
+(defun compile-targets-describe-target (target)
+  "Display the details of TARGET in a temporary buffer.
+The buffer shows the provider the target came from, the command exactly
+as `compile' receives it, the directory it runs in, and the metadata the
+provider attached to it.
+Used by the list buffer and by the Embark action that describes a
+target; it is the only place the whole target is spelled out."
+  (let ((metadata (compile-targets-target-metadata target))
+        (description (compile-targets-target-description target)))
+    (with-output-to-temp-buffer "*Compile Target*"
+      (with-current-buffer standard-output
+        (insert (propertize (compile-targets-target-key target) 'face 'bold)
+                "\n\n")
+        (insert (format "  %-12s %s\n" "Provider:"
+                        (compile-targets-target-provider target)))
+        (insert (format "  %-12s %s\n" "Command:"
+                        (compile-targets--command-string target)))
+        (insert (format "  %-12s %s\n" "Directory:"
+                        (compile-targets-target-directory target)))
+        (unless (s-blank? description)
+          (insert (format "  %-12s %s\n" "Description:" description)))
+        (while metadata
+          (let ((value (cadr metadata)))
+            (insert (format "  %-12s %s\n"
+                            (concat (string-remove-prefix
+                                     ":" (symbol-name (car metadata)))
+                                    ":")
+                            (if (stringp value) value (format "%S" value)))))
+          (setq metadata (cddr metadata)))
+        ;; The mode makes the buffer read-only, so it is set last.
+        (special-mode)))))
+
 ;;; Reading and running
 
 (defvar compile-targets-history nil
@@ -224,10 +284,11 @@ Marginalia annotator for the `compile-target' category."
 (defun compile-targets-read (targets)
   "Prompt for one of TARGETS and return it.
 TARGETS is a list of `compile-targets-target' structs; the completion
-candidates are their `key' slots."
+candidates are their `key' slots, carrying the target itself so
+annotators and Embark can resolve them back."
   (let* ((compile-targets--session
           (-map (lambda (target)
-                  (cons (compile-targets-target-key target) target))
+                  (cons (compile-targets--candidate target) target))
                 targets))
          (completion-extra-properties
           '(:category compile-target
@@ -460,6 +521,14 @@ Call it yourself when Marginalia is loaded afterwards."
 ;; documents as acceptable instead.
 (when (require 'marginalia nil t)
   (compile-targets-marginalia-setup))
+
+;; The same for Embark, whose integration has actions and an exporter of
+;; its own and therefore lives in `compile-targets-embark'.  That file
+;; requires neither this one nor the list buffer up front: it is loaded
+;; from here, so a `require' back would be recursive.
+(when (require 'embark nil t)
+  (require 'compile-targets-embark nil t)
+  (compile-targets-embark-setup))
 
 (provide 'compile-targets)
 ;;; compile-targets.el ends here

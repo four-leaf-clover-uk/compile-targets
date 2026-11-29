@@ -7,10 +7,11 @@
 > [`README.md`](README.md), and agent conventions in
 > [`AGENTS.md`](AGENTS.md).
 
-Last updated: P2 done and verified on 2026-11-29. All three bundled
-providers discover real targets now. The discovery rule refined during
-P1 is unchanged — see "Discovery scope" below — and `DESIGN.md`,
-`README.md` and the core all follow it.
+Last updated: P3 done and verified on 2026-11-29. All four bundled
+providers discover real targets, `compile-targets-list` browses them and
+Embark can act on them. The discovery rule refined during P1 is
+unchanged — see "Discovery scope" below — and `DESIGN.md`, `README.md`
+and the core all follow it.
 
 ## Start here
 
@@ -33,7 +34,7 @@ Location and workflow:
 - `main` holds only the repository skeleton (license, ignore rules);
   the package lands through a pull request from `compile-targets`.
 
-> **P0 has been reviewed (2026-11-29), and P1 and P2 are complete.**
+> **P0 has been reviewed (2026-11-29), and P1, P2 and P3 are complete.**
 > P1's discovery rule was refined while it was being built: upwards
 > only, nearest marker per provider, bounded by the project root.
 > `DESIGN.md` §4, `README.md` and the code follow the refined version —
@@ -43,15 +44,16 @@ Location and workflow:
 
 - `main`: one commit (`Initial commit`) containing `LICENSE` and
   `.gitignore`. Nothing else.
-- `compile-targets`: four commits on top of `main` — `Add
+- `compile-targets`: six commits on top of `main` — `Add
   compile-targets package` (the P0 package), `Land the P0 review
-  findings`, `Implement target discovery and the process helper` (P1)
-  and `Implement the bundled providers` (P2). The working tree is
-  otherwise clean; `.eca/` is untracked editor configuration and not
-  part of the package.
+  findings`, `Implement target discovery and the process helper` (P1),
+  `Implement the bundled providers` (P2), `Add the make provider` (P3)
+  and `Add the target list buffer and Embark integration` (P3). `.eca/`
+  is untracked editor configuration and not part of the package.
 - Verified in this repository: `nix flake check` (checks + every hook)
   and `task check` in the dev shell (byte-compile, package-lint, ERT
-  38/38).
+  42/42) after P2. After P3 the same commands pass with 55 tests — see
+  the verification log at the bottom for what was run and what was not.
 - `.pre-commit-config.yaml` is **generated** by `git-hooks.nix` when the
   dev shell loads (headed `DO NOT MODIFY`) as a store symlink, and is
   git-ignored rather than committed: the file is machine-specific and
@@ -73,8 +75,7 @@ Location and workflow:
 | — | Repository creation and worktree setup | **done** |
 | P1 | Core: process helper, marker walker, real discovery, run/rerun | **done** |
 | P2 | Providers: `nix`, `pre-commit`, `go-task` | **done** |
-| P3 | `make` provider, `compile-targets-list` buffer, Embark integration | `make` done; list buffer and Embark next |
-| P3 | `make` provider, `compile-targets-list` buffer, Embark integration | not started |
+| P3 | `make` provider, `compile-targets-list` buffer, Embark integration | **done** |
 | P4 | CI workflow, MELPA submission, ECA skills | not started |
 
 ## Review round 1: what the P0 review changed
@@ -165,7 +166,15 @@ Enough history to tell intent from accident:
 - `compile-targets-read` (aliased candidates, `:category compile-target`,
   `:annotation-function`, `:display-sort-function`)
 - `compile-targets-annotate`, `compile-targets-annotate-command`
+- `compile-targets--candidate` (P3) — the key propertized with the target
+  on a `compile-targets-target` text property, and
+  `compile-targets--session-target`, which resolves a candidate from that
+  property first and from the session alist second
+- `compile-targets-describe-target` (P3) — provider, command, directory
+  and provider metadata in a `*Compile Target*` buffer
 - `compile-targets-marginalia-setup` + the load-time optional `require`
+- `compile-targets-embark-setup` (P3) + the load-time optional `require`
+  of `compile-targets-embark`
 - `compile-targets--process-output` (P1) — `make-process` with
   `:file-handler`, `:stderr` buffered away, `:sentinel #'ignore`,
   `accept-process-output` with `compile-targets-process-timeout`;
@@ -180,6 +189,36 @@ Enough history to tell intent from accident:
 - `compile-targets-rerun-last`
 - `compile-targets-run` — complete: it discovers targets and runs the
   chosen one
+
+`compile-targets-list.el` (P3) — **real and tested**:
+
+- `compile-targets-list-mode`, a `tabulated-list-mode` with Target,
+  Description, Command and Directory columns, whose entry id is the
+  target struct itself
+- `compile-targets-list` (`M-x`, autoloaded) lists what discovery finds,
+  `RET` runs the target at point, `D` describes it, `g` rediscovers, and
+  `q` comes from `special-mode`
+- `compile-targets-list--display`, the entry point the Embark exporter
+  shares. The buffer's `default-directory` is pinned to the directory
+  the listing came from, because the buffer visits no file, and `g`
+  rediscovers from there
+
+`compile-targets-embark.el` (P3) — **real and tested when Embark is
+installed**:
+
+- `compile-targets-embark-keymap` — `RET` run, `i` insert, `w` copy,
+  `d` dired, `D` describe — parented to `embark-general-map`, so
+  `E`/`S`/… keep working
+- `compile-targets-embark-export`, registered in
+  `embark-exporters-alist`, producing the same buffer as
+  `M-x compile-targets-list`
+- `compile-targets-embark-target-at-point`, registered in
+  `embark-target-finders`, so `embark-act` works on a list line, where no
+  completion session exists
+- `compile-targets-embark-setup`, idempotent, and registered from the
+  core after a successful `(require 'embark nil t)`. The file requires
+  nothing: `require` back into the package from a file the package is
+  loading is a recursive `require`.
 
 The providers are real now (P2). Each file registers its markers
 (`flake.nix`; `.pre-commit-config.yaml`; all eight go-task spellings,
@@ -207,7 +246,7 @@ Two behaviours worth knowing, both recorded in `DESIGN.md`:
 make would only produce after evaluating `include`/`$(eval)`/`ifeq` are
 missing or doubled; `DESIGN.md` §9 records exactly which.
 
-Tests: `test/compile-targets-test.el`, 42 `ert-deftest`s. Besides the
+Tests: `test/compile-targets-test.el`, 56 `ert-deftest`s. Besides the
 P0 coverage (command quoting, registry replace/available filtering,
 provider self-registration, the reader, annotations, project root
 detection) they cover the process helper (output, non-zero exit status,
@@ -219,36 +258,40 @@ that signals, a target whose `:directory` was left nil, sorting), each
 provider (parsing from a captured fixture, the directory its targets
 run in, the generated command string, nix's fallbacks, go-task's text
 fallback, pre-commit's optional-`yaml.el` path, which makefile shape
-wins) and execution (command string, directory, `compile-history`,
+wins), execution (command string, directory, `compile-history`,
 `compile-targets--last-target`, re-run reuses the directory, re-run
-before anything has run).
+before anything has run), candidates (the property, the session
+fallback for a typed key), the describe buffer, the list buffer (rows,
+truncated cells, run, the empty listing, refresh rediscovers from the
+buffer's directory, the command and its no-targets error) and Embark
+(setup and its idempotence, the exporter, the target finder,
+insert/copy). The two Embark tests that need Embark itself are skipped
+when it is not installed, which is why the count above is 54 passed + 2
+skipped in a shell without it and 56 passed in the flake's Emacs.
 
 Fixtures use `compile-targets-test--with-temp-project` (dotted-pair
 alist, quoted internally) and `compile-targets-test--with-process-output`
 (which stubs `compile-targets--process-output` with a fixed response or
-a responder function and records the calls). The only subprocess a test
-starts is the Emacs binary running the suite.
+a responder function and records the calls); the list-buffer tests use
+`compile-targets-test--list-buffer` and a small
+`compile-targets-test--make-target` instead of building the same struct
+over and over. The only subprocess a test starts is the Emacs binary
+running the suite.
 
-Not created yet: `compile-targets-embark.el`, the
-`compile-targets-list` buffer, a `make` provider, ECA skills,
-`.github/workflows/`, `CHANGELOG`.
-
-Not created yet: `compile-targets-embark.el`, the
-`compile-targets-list` buffer, ECA skills, `.github/workflows/`,
+Not created yet: ECA skills, `.github/workflows/` (the CI workflow) and
 `CHANGELOG`.
 
-## Next up (P3, continued)
+## Next up (P4)
 
-The `make` provider landed. What remains of P3:
+P3 is complete: the `make` provider, the list buffer and the Embark
+integration all landed. What remains is packaging and process:
 
-1. `compile-targets-list.el` / `compile-targets-list`: a
-   `tabulated-list-mode` buffer over the discovered targets (browse,
-   refresh, run), which is also what `embark-export` produces.
-2. Embark: the target type with actions recorded in `DESIGN.md` §7
-   (`RET` run, `i` insert, `w` copy, `d` dired, `D` describe), plus
-   `embark-target-finders` support so a candidate resolves back to its
-   `compile-targets-target`, with the session alist as fallback.
-3. Then P4: CI workflow, MELPA submission, ECA skills.
+1. CI: a GitHub Actions workflow running `nix flake check` (and
+   `--all-systems`) on the pull request.
+2. MELPA: settle the license and author questions under "Open
+   questions", then open the submission.
+3. ECA skills under `.eca/skills/<skill>/SKILL.md`, once that layout is
+   confirmed.
 
 ## Answering the P2 questions (now settled)
 
@@ -366,6 +409,29 @@ they are garbage-collectable. Use the dev shell.
 - **`git worktree add --orphan -b <branch>`** is how the empty repository
   got its first commit; a plain `worktree add` fails while `HEAD` is
   unborn.
+- **`tabulated-list-mode` in Emacs 31 keeps its header out of the
+  buffer.** `tabulated-list-init-header` sets the *header line*, so
+  `tabulated-list--header-string` stays nil and `point-min` is the first
+  entry, not a header line. A test that assumed otherwise found the first
+  target at `point-min`; "no target under point" is therefore tested on
+  an empty listing.
+- **`special-mode` sets `buffer-read-only`**, so filling a
+  `with-output-to-temp-buffer` buffer and switching to `special-mode` has
+  to happen in that order (or with `inhibit-read-only` bound); otherwise
+  the first `insert` signals `buffer-read-only`.
+- **A file that another file in the same package loads must not
+  `require` back.** `require` signals `Recursive ‘require’ for feature
+  …` instead of reusing the half-loaded file. That is why
+  `compile-targets-embark.el` declares the core functions it uses with
+  `declare-function` and requires the list buffer only inside the
+  exporter, where the core has long finished loading.
+- **An optional integration has to byte-compile without its package.**
+  MELPA byte-compiles with only `Package-Requires` installed, so a
+  top-level `(require 'embark)` in `compile-targets-embark.el` would fail
+  the build. Embark's variables are declared with valueless `defvar`s and
+  its keymap is built inside `compile-targets-embark-setup`, and the
+  flake's Emacs carries `embark` only so the integration's tests run
+  instead of being skipped.
 
 ## Where the original brief stands
 
@@ -376,7 +442,8 @@ they are garbage-collectable. Use the dev shell.
 | project.el now, other project solutions later | `compile-targets-project-root-function`; projectile snippet in README |
 | MELPA standards | headers, `package-lint`, hooks, hard rules in `AGENTS.md`; license open |
 | Tests | ERT suite + three flake checks + pre-commit hooks |
-| Embark integration | planned for P3, action set recorded in `DESIGN.md` §7 |
+| Embark integration | done: actions, exporter, target finder, `RET` default action (P3) |
+| Target list buffer | done: `compile-targets-list`, also the Embark export (P3) |
 | Marginalia annotations | done: `compile-target` category, cycle order recorded |
 | pre-commit / nix flake / go-task targets | done: discoverable and runnable (P2) |
 | Make targets | done: `make` provider, reading the Makefile (P3) |
@@ -432,20 +499,29 @@ they are garbage-collectable. Use the dev shell.
 
 ## Verification log
 
-Last run in this repository, after P2:
+Last run in this repository, after P3:
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Formatting | `nixfmt --check flake.nix` | pass |
-| Dead code | `deadnix flake.nix` | pass |
 | Flake eval | `nix flake check --no-build` | pass |
-| Checks | `nix flake check` (tests, package-lint, byte-compile, hooks) | pass, "all checks passed" |
-| Version | `nix eval .#packages.x86_64-linux.default.version` | `0.1.0`, read from the package header |
+| Checks | `nix flake check` (tests, package-lint, byte-compile, hooks) | pass, "all checks passed!" |
 | Hooks | `nix build .#checks.…pre-commit` | pass (nixfmt, statix, deadnix, typos, package-lint, ert, hygiene) |
-| ERT | 42/42 | pass |
-| Byte-compile | `byte-compile-error-on-warn` on the four package files | pass |
-| package-lint | main file only (providers covered by byte-compile) | pass |
+| ERT | 56/56 in the flake's Emacs | pass, 0 skipped (Embark installed) |
+| Byte-compile | `byte-compile-error-on-warn` on the seven package files | pass |
+| package-lint | main file only (providers and integrations covered by byte-compile) | pass |
 | Task file | `task check` (compile + lint + test) | pass |
+| `typos`/`deadnix`/`statix` | via the hooks | pass (after correcting the spelling of `browsable` in two places) |
+
+Manual check of the Embark integration, in batch Emacs with `embark`
+(20251118.111) on the load path, since it is not part of the current dev
+shell until the flake change is rebuilt: setup registers the keymap,
+exporter, default action and finder exactly once even when called twice;
+the keymap's parent is `embark-general-map` and `RET` is
+`compile-targets-embark-run`; a candidate resolves through its property
+and, with the property stripped, through the session alist; the exporter
+fills `*Compile Targets*` in `compile-targets-list-mode` and drops a
+candidate it cannot resolve.
 
 Manual checks against the real tools (no fixtures) after P2:
 
@@ -459,7 +535,7 @@ Manual checks against the real tools (no fixtures) after P2:
 
 ## Exit criteria for deleting this file
 
-- [ ] P1–P3 complete: discovery, all four providers, list buffer, Embark
+- [x] P1–P3 complete: discovery, all four providers, list buffer, Embark
 - [ ] CI workflow added and green on the pull request
 - [ ] ECA skills written
 - [ ] MELPA submission opened (license question resolved)

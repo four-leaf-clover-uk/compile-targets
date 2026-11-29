@@ -37,6 +37,8 @@ NixOS/home-manager configuration.
 | `compile-targets-pre-commit.el` | `pre-commit` provider |
 | `compile-targets-go-task.el` | `go-task` provider |
 | `compile-targets-make.el` | `make` provider |
+| `compile-targets-list.el` | `tabulated-list-mode` buffer over the discovered targets |
+| `compile-targets-embark.el` | Embark actions, exporter and target finder |
 | `test/compile-targets-test.el` | ERT suite |
 | `flake.nix` | Package build, overlay, checks, dev shell, pre-commit hooks |
 | `taskfile.dist.yaml` | Developer tasks (`go-task`; there is deliberately no Makefile) |
@@ -107,6 +109,14 @@ of `taskfile.dist.yaml` when you want to keep the default tasks too.
   Do **not** use `eval-after-load` or `with-eval-after-load`: package-lint
   rejects both in packages, and the optional `require` is the pattern it
   documents as acceptable instead.
+- An integration that is more than a registration (Embark's actions and
+  exporter) lives in its own `compile-targets-<name>.el`, which the core
+  loads after the optional `require` of the other package and whose
+  `compile-targets-<name>-setup` it then calls. Such a file must not
+  `require` the core or any other package file: it is loaded *from* the
+  core, so requiring back is a recursive `require`. Declare what it uses
+  from the core with `declare-function` and `require` anything else where
+  it is used.
 - When an optional package's variable is referenced, declare it with a
   valueless `(defvar foo)` rather than a `defcustom`/`defvar` with a
   value, so the real package still owns the default.
