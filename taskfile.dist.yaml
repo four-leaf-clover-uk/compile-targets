@@ -97,7 +97,12 @@ tasks:
       # before it is published rather than by the workflow.
       - task: check
       - cmd: git add compile-targets.el
-      - cmd: git commit -m "Release v{{.RELEASE_VERSION}}"
+      # Releasing the version the header already declares is legitimate --
+      # what is missing is the tag, not the number -- and then nothing is
+      # staged, so an unconditional `git commit' fails with "nothing added
+      # to commit".  Shell `||' rather than go-task's `status:', which this
+      # version silently ignores when it is not given as a list.
+      - cmd: git diff --cached --quiet || git commit -m "Release v{{.RELEASE_VERSION}}"
       - cmd: git tag -a "v{{.RELEASE_VERSION}}" -m "compile-targets {{.RELEASE_VERSION}}"
       - cmd: git push origin HEAD
       - cmd: git push origin "v{{.RELEASE_VERSION}}"
