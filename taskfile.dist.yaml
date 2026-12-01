@@ -77,8 +77,8 @@ tasks:
         msg: 'No version given: task release -- 0.2.0'
       - sh: 'printf %s "{{.RELEASE_VERSION}}" | grep -Eq "^[0-9]+\.[0-9]+\.[0-9]+$"'
         msg: 'The version must be MAJOR.MINOR.PATCH, e.g. 0.2.0'
-      - sh: test "$(git rev-parse --abbrev-ref HEAD)" = compile-targets
-        msg: 'Releases are cut from the compile-targets branch'
+      - sh: test "$(git rev-parse --abbrev-ref HEAD)" = main
+        msg: 'Releases are cut from the main branch'
       # Only *tracked* changes block a release: the bump stages exactly one
       # file, so untracked scratch (an editor config, a build directory)
       # cannot end up in the release commit and must not gate it.
