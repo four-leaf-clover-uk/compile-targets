@@ -617,7 +617,14 @@ Points already argued in [[*9. Known limits][§9]] are not repeated.
   =compile-targets-embark-setup=.
 - *The ERT fixture macro quotes its file alist itself*, so tests pass a
   literal =(("path" . "contents"))=; entries must be dotted pairs.
-- *=trivialBuild= + =packageRequires=* wires =dash= and =s= into both
-  the byte-compile step and the runtime wrapper, and the overlay uses
+- *=melpaBuild= + =packageRequires=* wires =dash= and =s= into both the
+  byte-compile step and the runtime wrapper, and the overlay uses
   =emacsPackages.overrideScope= rather than replacing =emacs=, which
-  would break everything derived from it.
+  would break everything derived from it. =melpaBuild= replaced
+  =trivialBuild= because the latter never runs =package-build=, so it
+  produces no =compile-targets-autoloads.el=; without that file the
+  =;;;###autoload= cookies in =compile-targets.el= are never evaluated
+  by an =emacsWithPackages=-style wrapper, and the package's entry
+  points silently fail to autoload. No explicit =:files= recipe is
+  needed: =melpaBuild='s default recipe already matches the package's
+  flat per-file layout at the repository root.
