@@ -79,8 +79,11 @@ tasks:
         msg: 'The version must be MAJOR.MINOR.PATCH, e.g. 0.2.0'
       - sh: test "$(git rev-parse --abbrev-ref HEAD)" = compile-targets
         msg: 'Releases are cut from the compile-targets branch'
-      - sh: test -z "$(git status --porcelain)"
-        msg: 'Working tree is dirty: commit or stash first'
+      # Only *tracked* changes block a release: the bump stages exactly one
+      # file, so untracked scratch (an editor config, a build directory)
+      # cannot end up in the release commit and must not gate it.
+      - sh: test -z "$(git status --porcelain --untracked-files=no)"
+        msg: 'Uncommitted changes to tracked files: commit or stash them first'
       - sh: '! git rev-parse -q --verify "refs/tags/v{{.RELEASE_VERSION}}" >/dev/null'
         msg: 'That tag already exists'
     cmds:
