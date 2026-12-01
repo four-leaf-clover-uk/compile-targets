@@ -31,16 +31,25 @@
         else
           lib.removePrefix ";; Version: " line;
 
-      # The whole checkout.  `trivialBuild' byte-compiles and installs the
+      # The whole checkout.  `melpaBuild' byte-compiles and installs the
       # `*.el' files at the root, which is where MELPA expects them, and
       # the check below picks the ERT suite up from `test/'.
       src = ./.;
 
       # Expressed as a function of an Emacs package set so the flake's own
       # outputs and the overlay build the exact same derivation.
+      #
+      # `melpaBuild' (rather than `trivialBuild') is required so that
+      # `package-build' generates `compile-targets-autoloads.el': without it
+      # the `;;;###autoload' cookies in `compile-targets.el' are inert in a
+      # Nix install, since nothing ever evaluates the forms they mark.
+      # `emacsWithPackages'-style wrappers (including `nix-wrapper-modules')
+      # load `*-autoloads.el' automatically, so this is enough on its own;
+      # no explicit `:files' recipe is needed because the default MELPA file
+      # spec already matches the package's flat `*.el' layout.
       mkCompileTargets =
         epkgs:
-        epkgs.trivialBuild {
+        epkgs.melpaBuild {
           pname = "compile-targets";
           inherit version src;
           packageRequires = [
