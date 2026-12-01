@@ -1,6 +1,6 @@
 ;;; compile-targets-test.el --- Tests for compile-targets  -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026 fourleafclover
+;; Copyright (C) 2026 four-leaf-clover-uk
 
 ;; This file is not part of GNU Emacs.
 

@@ -1,8 +1,8 @@
 ;;; compile-targets-go-task.el --- go-task targets for compile-targets  -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026 fourleafclover
+;; Copyright (C) 2026 four-leaf-clover-uk
 
-;; Author: fourleafclover
+;; Author: four-leaf-clover-uk
 ;; URL: https://github.com/four-leaf-clover-uk/compile-targets
 ;; Keywords: tools, processes
 

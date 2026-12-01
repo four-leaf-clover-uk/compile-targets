@@ -1,8 +1,8 @@
 ;;; compile-targets-make.el --- GNU Make targets for compile-targets  -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026 fourleafclover
+;; Copyright (C) 2026 four-leaf-clover-uk
 
-;; Author: fourleafclover
+;; Author: four-leaf-clover-uk
 ;; URL: https://github.com/four-leaf-clover-uk/compile-targets
 ;; Keywords: tools, processes
 
@@ -33,7 +33,7 @@
 ;; from `$(eval $(call ...))' templates, and the branch of a conditional
 ;; that does not apply are all read as plain text, so included and
 ;; generated targets are missing and both branches of a conditional are
-;; offered.  See DESIGN.md §9.
+;; offered.  See DESIGN.org §9.
 ;;
 ;; The target's directory is the one holding the Makefile, which is the
 ;; only place `make' looks for one.

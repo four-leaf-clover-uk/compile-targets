@@ -1,8 +1,8 @@
 ;;; compile-targets.el --- Run compile targets discovered in a project  -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026 fourleafclover
+;; Copyright (C) 2026 four-leaf-clover-uk
 
-;; Author: fourleafclover
+;; Author: four-leaf-clover-uk
 ;; URL: https://github.com/four-leaf-clover-uk/compile-targets
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "31.1") (dash "2.19") (s "1.13"))
@@ -20,7 +20,7 @@
 ;; that has to fit on screen.
 ;;
 ;; Targets come from "providers": see `compile-targets-provider' and
-;; DESIGN.md for the protocol.  The bundled providers live in
+;; DESIGN.org for the protocol.  The bundled providers live in
 ;; `compile-targets-nix', `compile-targets-pre-commit',
 ;; `compile-targets-go-task' and `compile-targets-make', and are loaded
 ;; on demand when `compile-targets-enabled-providers' is consulted.
@@ -50,7 +50,8 @@
 ;; (`nix', `task') and current-directory tools (`pre-commit', `make')
 ;; behave the same from here.
 ;;
-;; See PROGRESS.md for what is implemented today.
+;; See DESIGN.org for the reasoning behind that rule and for the
+;; tool behaviours the providers depend on.
 
 ;;; Code:
 

@@ -5,12 +5,15 @@ Read this before changing anything.
 
 ## Read order
 
-1. [`DESIGN.md`](DESIGN.md) — why the package is shaped this way. The
+1. [`DESIGN.org`](DESIGN.org) — why the package is shaped this way. The
    decision log there records alternatives that were considered and
-   rejected; do not silently reverse one of those decisions.
-2. [`PROGRESS.md`](PROGRESS.md) — what is implemented right now, and what
-   is next. This file is **temporary**; see "Progress tracking" below.
-3. [`README.md`](README.md) — the user-facing contract.
+   rejected; do not silently reverse one of those decisions. §13 collects
+   the tool behaviours the code depends on, which are the ones most
+   likely to be "tidied" away.
+2. [`README.org`](README.org) — the user-facing contract.
+3. [`SKILL.md`](SKILL.md) — the same rules condensed for any agent system
+   that looks for a `SKILL.md`. It points back here rather than copying,
+   so the two cannot drift.
 
 ## What this is
 
@@ -42,6 +45,9 @@ NixOS/home-manager configuration.
 | `test/compile-targets-test.el` | ERT suite |
 | `flake.nix` | Package build, overlay, checks, dev shell, pre-commit hooks |
 | `taskfile.dist.yaml` | Developer tasks (`go-task`; there is deliberately no Makefile) |
+| `README.org` | User-facing contract: usage, installation, provider list |
+| `DESIGN.org` | Durable design, rationale, the decision log and §13's tool notes |
+| `SKILL.md` | Short entry point for any agent system that reads `SKILL.md` |
 
 Provider files are flat in the package root, not in a subdirectory,
 because MELPA builds the package from files at the repository root —
@@ -54,6 +60,7 @@ task test          # ERT suite
 task compile       # byte-compile with byte-compile-error-on-warn
 task lint          # package-lint over the package files
 task check         # compile + lint + test
+task release -- X.Y.Z  # bump the Version header, check, tag, push
 nix flake check    # everything above, via the flake's checks
 nix fmt            # nixfmt the flake
 ```
@@ -65,6 +72,24 @@ The committed task file is `taskfile.dist.yaml`. Personal tasks belong in
 a `taskfile.yaml` beside it (git-ignored, and preferred by `go-task`);
 that file replaces the default outright, so use a flattened `includes:`
 of `taskfile.dist.yaml` when you want to keep the default tasks too.
+
+## Releasing
+
+A release is one command: `task release -- 0.2.0` (`task release
+VERSION=0.2.0` also works). It refuses to run from a dirty tree, off the
+`compile-targets` branch, or with a version that is not
+`MAJOR.MINOR.PATCH`, then rewrites the `;; Version:` header, runs `task
+check`, commits, tags `vX.Y.Z` and pushes both the branch and the tag.
+
+The version number has exactly one home: that header. `flake.nix` reads
+it, and `.github/workflows/release.yml` re-reads it and **refuses to
+publish when the tag and the header disagree**. Do not add a second copy
+— not in the flake, not in a `CHANGELOG`, not in the README. The
+workflow re-runs `nix flake check` on the tagged commit and creates the
+GitHub release with generated notes and a sources-only `.tar`
+(uncompressed, with a generated `compile-targets-pkg.el`, so `M-x
+package-install-file` accepts it; Nix and straight.el users pin the tag
+instead).
 
 ## Hard packaging rules (MELPA)
 
@@ -89,7 +114,7 @@ of `taskfile.dist.yaml` when you want to keep the default tasks too.
 ## Conventions
 
 - Public API is prefixed `compile-targets-`; internal helpers use
-  `compile-targets--`. If a helper is documented in `DESIGN.md`, it is
+  `compile-targets--`. If a helper is documented in `DESIGN.org`, it is
   public, whatever its name suggests.
 - Structs are the public data protocol (`compile-targets-target`,
   `compile-targets-provider`). Do not replace them with plists; plists
@@ -130,7 +155,7 @@ of `taskfile.dist.yaml` when you want to keep the default tasks too.
   nearest directory, found by walking up from the current file's
   directory (or `default-directory`), bounded by the project root. Do
   not add project-wide scans, ignore lists or walk-depth knobs; the
-  reasoning is in `DESIGN.md` §4 and the decision log.
+  reasoning is in `DESIGN.org` §4 and the decision log.
 
 ## Adding a provider
 
@@ -144,7 +169,7 @@ of `taskfile.dist.yaml` when you want to keep the default tasks too.
    `:markers` (plain file names), `:documentation`, and `:discover`.
    Only add `:available-p` if the executable check is not enough.
 5. Add the symbol to the default `compile-targets-enabled-providers` and
-   to the provider table in `README.md` and `DESIGN.md`.
+   to the provider table in `README.org` and `DESIGN.org`.
 6. Add tests: one for parsing (fixture, no subprocess), one for the
    directory logic, one for the generated command string.
 
@@ -169,26 +194,37 @@ cached only if a user opts in.
 
 ## Documentation
 
-Docs here are **Markdown**, not Org, on purpose: the package lives in a
-public repository and is headed for MELPA, and GitHub renders Markdown
-(including the Mermaid diagrams in `DESIGN.md`) while it shows `.org`
-files as raw source. Do not "fix" this by converting these files.
+Prose docs are **Org**, and Mermaid renders from them: a diagram is a
+`#+begin_src mermaid :file docs/img/<name>.svg` block, exported with
+ob-mermaid, which creates `docs/img/` as needed. `*.svg` is git-ignored,
+so the rendered pictures are a local build product, not repository
+content.
 
-- `DESIGN.md` holds durable design and rationale.
-- `README.md` is the user-facing contract: usage, installation,
+This reverses the earlier "Markdown on purpose" decision; the reasoning
+and what it costs are recorded in the `DESIGN.org` decision log. Do not
+convert these files back without also changing that entry.
+
+- `DESIGN.org` holds durable design and rationale.
+- `README.org` is the user-facing contract: usage, installation,
   provider list.
-- Do not document unimplemented behaviour as if it existed; the README
-  status block and `PROGRESS.md` are where that distinction is made.
+- `AGENTS.md` and `SKILL.md` stay **Markdown**: their file *names* are
+  the convention that makes agents read them, so renaming them to
+  `.org` would silently remove this guidance from every agent's context.
+- Do not document unimplemented behaviour as if it existed: the status
+  block in `README.org` is where that distinction is made.
 
-## Progress tracking
+## Where implementation state lives
 
-`PROGRESS.md` is a scratchpad for the initial build: phase checklist,
-what was just verified, open questions. Update it in the same unit of
-work as the code it describes.
+There is no progress scratchpad. The status block in `README.org` says
+what works, `DESIGN.org` says why it is shaped that way (including the
+seams deliberately left open), and `test/compile-targets-test.el` is the
+executable answer: if a behaviour is not in the suite and not in the
+README, it is not a promise. Work that is planned but not built belongs
+in `DESIGN.org` §9 as a known limit with its seam named — not as a
+checklist that drifts.
 
-It is **temporary**. Delete it once the P4 exit criteria listed at the
-bottom of that file are met — it must not survive into the package's
-public repository.
+The initial build's phase checklist lived in a temporary `PROGRESS.org`
+until it was retired; `git log` still has that history.
 
 ## Repository-level gotchas
 

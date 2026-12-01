@@ -63,6 +63,42 @@ tasks:
       - task: lint
       - task: test
 
+  release:
+    desc: 'Cut a release: task release -- 0.2.0'
+    # The version lives in exactly one place -- the `;; Version:' header
+    # that `flake.nix' reads -- so bumping it here cannot drift from the
+    # derivation.  Pushing the tag is what triggers
+    # `.github/workflows/release.yml', which refuses to publish unless the
+    # tag and the header agree.
+    vars:
+      RELEASE_VERSION: '{{.VERSION | default .CLI_ARGS}}'
+    preconditions:
+      - sh: test -n '{{.RELEASE_VERSION}}'
+        msg: 'No version given: task release -- 0.2.0'
+      - sh: 'printf %s "{{.RELEASE_VERSION}}" | grep -Eq "^[0-9]+\.[0-9]+\.[0-9]+$"'
+        msg: 'The version must be MAJOR.MINOR.PATCH, e.g. 0.2.0'
+      - sh: test "$(git rev-parse --abbrev-ref HEAD)" = compile-targets
+        msg: 'Releases are cut from the compile-targets branch'
+      - sh: test -z "$(git status --porcelain)"
+        msg: 'Working tree is dirty: commit or stash first'
+      - sh: '! git rev-parse -q --verify "refs/tags/v{{.RELEASE_VERSION}}" >/dev/null'
+        msg: 'That tag already exists'
+    cmds:
+      # Portable in-place edit: GNU and BSD sed disagree about `-i'.
+      - cmd: >-
+          sed -e 's|^;; Version: .*|;; Version: {{.RELEASE_VERSION}}|'
+          compile-targets.el > compile-targets.el.new
+          && mv compile-targets.el.new compile-targets.el
+        silent: true
+      # Gate the tag on a full local check, so a broken release is caught
+      # before it is published rather than by the workflow.
+      - task: check
+      - cmd: git add compile-targets.el
+      - cmd: git commit -m "Release v{{.RELEASE_VERSION}}"
+      - cmd: git tag -a "v{{.RELEASE_VERSION}}" -m "compile-targets {{.RELEASE_VERSION}}"
+      - cmd: git push origin HEAD
+      - cmd: git push origin "v{{.RELEASE_VERSION}}"
+
   flake-check:
     desc: Run the flake checks (tests, package-lint, byte-compile, hooks)
     cmds:

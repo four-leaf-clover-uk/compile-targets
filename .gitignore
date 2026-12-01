@@ -11,6 +11,10 @@ result-*
 # Native compilation cache
 *.eln
 
+# Mermaid diagrams rendered from the Org sources by ob-mermaid; see
+# "Documentation" in AGENTS.md.  Generated, so not committed.
+*.svg
+
 # git-hooks.nix generates this from flake.nix when the dev shell loads;
 # it is a store symlink, so it is stale and machine-specific by nature.
 .pre-commit-config.yaml
