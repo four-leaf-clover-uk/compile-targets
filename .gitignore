@@ -10,3 +10,20 @@ result-*
 
 # Native compilation cache
 *.eln
+
+# Mermaid diagrams rendered from the Org sources by ob-mermaid; see
+# "Documentation" in AGENTS.md.  Generated, so not committed.
+*.svg
+
+# git-hooks.nix generates this from flake.nix when the dev shell loads;
+# it is a store symlink, so it is stale and machine-specific by nature.
+.pre-commit-config.yaml
+
+# Local go-task overrides.  The committed default is taskfile.dist.yaml,
+# and go-task prefers any of these names over it, so they are personal
+# by design.  Root-anchored so that fixtures in subdirectories still
+# show up.
+/Taskfile.yml
+/Taskfile.yaml
+/taskfile.yml
+/taskfile.yaml

@@ -1,0 +1,123 @@
+version: '3'
+
+# Developer tasks for compile-targets. Requires go-task, which the dev
+# shell provides: https://taskfile.dev
+#
+# The `.dist' in the name makes this the committed default: create a
+# `taskfile.yaml' beside it for your own tasks and go-task prefers that
+# one (all of its local spellings are git-ignored).  The local file
+# *replaces* this one rather than merging with it; to keep these tasks
+# and add to them, include this file flattened:
+#
+#   includes:
+#     defaults:
+#       taskfile: taskfile.dist.yaml
+#       flatten: true
+
+vars:
+  EMACS: emacs
+  PACKAGE_FILES: >-
+    compile-targets.el compile-targets-nix.el
+    compile-targets-pre-commit.el compile-targets-go-task.el
+    compile-targets-make.el compile-targets-list.el
+    compile-targets-embark.el
+
+tasks:
+  default:
+    desc: List the available tasks
+    silent: true
+    cmds:
+      - task --list
+
+  test:
+    desc: Run the ERT test suite
+    cmds:
+      - >-
+        {{.EMACS}} -Q --batch -L . -L test
+        --eval '(setq native-comp-jit-compilation nil load-prefer-newer t)'
+        -l ert -l test/compile-targets-test.el
+        -f ert-run-tests-batch-and-exit
+
+  compile:
+    desc: Byte-compile the package, treating warnings as errors
+    cmds:
+      - >-
+        {{.EMACS}} -Q --batch -L .
+        --eval '(setq byte-compile-error-on-warn t)'
+        -f batch-byte-compile {{.PACKAGE_FILES}}
+
+  lint:
+    desc: Run package-lint over the main package file
+    # package-lint expects one package per file, so the provider files are
+    # covered by `task compile` instead.
+    cmds:
+      - >-
+        {{.EMACS}} -Q --batch -L .
+        -l package-lint -f package-lint-batch-and-exit
+        compile-targets.el
+
+  check:
+    desc: Compile, lint and test
+    cmds:
+      - task: compile
+      - task: lint
+      - task: test
+
+  release:
+    desc: 'Cut a release: task release -- 0.2.0'
+    # The version lives in exactly one place -- the `;; Version:' header
+    # that `flake.nix' reads -- so bumping it here cannot drift from the
+    # derivation.  Pushing the tag is what triggers
+    # `.github/workflows/release.yml', which refuses to publish unless the
+    # tag and the header agree.
+    vars:
+      RELEASE_VERSION: '{{.VERSION | default .CLI_ARGS}}'
+    preconditions:
+      - sh: test -n '{{.RELEASE_VERSION}}'
+        msg: 'No version given: task release -- 0.2.0'
+      - sh: 'printf %s "{{.RELEASE_VERSION}}" | grep -Eq "^[0-9]+\.[0-9]+\.[0-9]+$"'
+        msg: 'The version must be MAJOR.MINOR.PATCH, e.g. 0.2.0'
+      - sh: test "$(git rev-parse --abbrev-ref HEAD)" = compile-targets
+        msg: 'Releases are cut from the compile-targets branch'
+      # Only *tracked* changes block a release: the bump stages exactly one
+      # file, so untracked scratch (an editor config, a build directory)
+      # cannot end up in the release commit and must not gate it.
+      - sh: test -z "$(git status --porcelain --untracked-files=no)"
+        msg: 'Uncommitted changes to tracked files: commit or stash them first'
+      - sh: '! git rev-parse -q --verify "refs/tags/v{{.RELEASE_VERSION}}" >/dev/null'
+        msg: 'That tag already exists'
+    cmds:
+      # Portable in-place edit: GNU and BSD sed disagree about `-i'.
+      - cmd: >-
+          sed -e 's|^;; Version: .*|;; Version: {{.RELEASE_VERSION}}|'
+          compile-targets.el > compile-targets.el.new
+          && mv compile-targets.el.new compile-targets.el
+        silent: true
+      # Gate the tag on a full local check, so a broken release is caught
+      # before it is published rather than by the workflow.
+      - task: check
+      - cmd: git add compile-targets.el
+      # Releasing the version the header already declares is legitimate --
+      # what is missing is the tag, not the number -- and then nothing is
+      # staged, so an unconditional `git commit' fails with "nothing added
+      # to commit".  Shell `||' rather than go-task's `status:', which this
+      # version silently ignores when it is not given as a list.
+      - cmd: git diff --cached --quiet || git commit -m "Release v{{.RELEASE_VERSION}}"
+      - cmd: git tag -a "v{{.RELEASE_VERSION}}" -m "compile-targets {{.RELEASE_VERSION}}"
+      - cmd: git push origin HEAD
+      - cmd: git push origin "v{{.RELEASE_VERSION}}"
+
+  flake-check:
+    desc: Run the flake checks (tests, package-lint, byte-compile, hooks)
+    cmds:
+      - nix flake check
+
+  fmt:
+    desc: Format the Nix sources
+    cmds:
+      - nix fmt
+
+  clean:
+    desc: Remove byte-compiled files
+    cmds:
+      - rm -f *.elc test/*.elc

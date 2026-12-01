@@ -1,0 +1,84 @@
+name: Release
+
+# A release is cut locally with `task release -- X.Y.Z`, which bumps the
+# `;; Version:' header in `compile-targets.el', commits, tags `vX.Y.Z' and
+# pushes the tag.  This workflow reacts to that tag: it refuses to publish
+# when the tag and the header disagree, re-runs the checks on the tagged
+# commit, and creates the GitHub release consumers pin to.
+#
+# Pushes to branches do not trigger it; `ci.yml` covers those.
+on:
+  push:
+    tags: ["v*"]
+
+# Creating a release needs to write release objects and upload assets.
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # `gh release create --generate-notes` needs the tags and the
+          # commits behind them to work out what changed.
+          fetch-depth: 0
+
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+
+      # The tag is checked against the header rather than trusted, so a
+      # mistyped `git tag' cannot publish a version the package does not
+      # claim.  This is also why the version has no second copy anywhere:
+      # `flake.nix` reads this same header.
+      - name: Tag matches the Version header
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          header="$(sed -n 's/^;; Version: //p' compile-targets.el)"
+          echo "tag: ${GITHUB_REF_NAME}, header: ${header}"
+          if [ "${version}" != "${header}" ]; then
+            echo "::error file=compile-targets.el::The ${GITHUB_REF_NAME} tag disagrees with the ;; Version: header (${header}); bump the header or re-tag."
+            exit 1
+          fi
+
+      - name: nix flake check
+        run: nix flake check --print-build-logs
+
+      # A tarball shaped for `M-x package-install-file'.  Verified against
+      # this Emacs (31.1), which needs two things the obvious recipe misses:
+      #   - a `compile-targets-pkg.el' descriptor beside the sources, which
+      #     package.el writes from the same header the tag was checked
+      #     against, so the version still has one home;
+      #   - an *uncompressed* tar: `package-install-file' reads the file into
+      #     a temp buffer, and tar-mode cannot decompress it there (it parses
+      #     the gzip bytes and reports "premature EOF").  MELPA ships plain
+      #     `.tar' for the same reason.
+      # No `.elc': byte-code would be tied to the Emacs that produced it.
+      # Nix and straight.el users pin the tag and never see this file.
+      - name: Package the sources
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          dir="compile-targets-${version}"
+          mkdir -p "dist/${dir}"
+          cp compile-targets.el "dist/${dir}/"
+          cp compile-targets-*.el "dist/${dir}/"
+          nix develop --command emacs -Q --batch \
+            --eval '(require (quote package))' \
+            --eval "(package-generate-description-file
+                       (with-temp-buffer
+                         (insert-file-contents \"dist/${dir}/compile-targets.el\")
+                         (package-buffer-info))
+                       \"dist/${dir}/compile-targets-pkg.el\")"
+          tar -cf "${dir}.tar" -C dist "${dir}"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "compile-targets ${version}" \
+            --generate-notes \
+            "compile-targets-${version}.tar"
