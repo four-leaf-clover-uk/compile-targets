@@ -15,14 +15,14 @@
 ;; Provider for Nix flakes.
 ;;
 ;; Targets are derived from a single `nix flake show --json' call per
-;; flake: packages become `nix build .#<name>', apps become `nix run
-;; .#<name>', devShells become `nix develop .#<name> --command true',
-;; checks become `nix build .#checks.<system>.<name>',
-;; `nixosConfigurations.<name>' becomes a build of
-;; `.config.system.build.toplevel' and `homeConfigurations.<name>' a
-;; build of `.activationPackage'.  Every flake also gets `nix flake
-;; check', which is offered even when the flake cannot be evaluated --
-;; that is exactly when you want to run it.
+;; flake: packages become `nix build .#<name>' and `nix run .#<name>',
+;; apps become `nix run .#<name>', devShells become `nix develop
+;; .#<name> --command true', checks become `nix build
+;; .#checks.<system>.<name>', `nixosConfigurations.<name>' becomes a
+;; build of `.config.system.build.toplevel' and
+;; `homeConfigurations.<name>' a build of `.activationPackage'.  Every
+;; flake also gets `nix flake check', which is offered even when the
+;; flake cannot be evaluated -- that is exactly when you want to run it.
 ;;
 ;; `nix develop' spawns an interactive shell, which a compilation
 ;; buffer cannot provide, hence the `--command true' validation form.
@@ -221,6 +221,10 @@ none."
            (compile-targets-nix--output-leaves outputs "checks"))
    (compile-targets-nix--system-output-targets
     directory outputs '("packages" "build" nil))
+   ;; Packages are runnable too, not only buildable, so each one also
+   ;; gets a `nix run' target alongside its `nix build' target.
+   (compile-targets-nix--system-output-targets
+    directory outputs '("packages" "run" nil))
    (compile-targets-nix--system-output-targets
     directory outputs '("apps" "run" nil))
    (compile-targets-nix--system-output-targets

@@ -333,11 +333,22 @@ sequenceDiagram
 Embark needs no cooperation to /collect/ candidates; the value added is
 acting on a target *without running it*, plus export:
 
-- =RET= run, =i= insert command at point, =w= copy to kill ring,
-  =d= dired at the target's directory, =D= describe (full command,
-  directory, metadata);
+- =RET= run, =i= insert command at point, =e= edit the command then run
+  it, =w= copy to kill ring, =d= dired at the target's directory,
+  =D= describe (full command, directory, metadata);
 - =embark-export= to a =tabulated-list-mode= buffer that is itself
   =M-x compile-targets-list= (browse, refresh, run).
+
+=e= exists because a discovered command is a starting point, not always
+the run you want: =nix build .#foo= with an extra flag, =task test= with
+a filter. It prompts with the target's command as initial input, so the
+edit is usually one word, and it runs a one-off copy of the target
+carrying the edited string through the same =compile-targets--execute=
+as everything else — =compile=, compilation history and rerun all behave
+normally afterwards. The struct from the candidate is not mutated: a
+target is shared with the session, the list buffer and any collect
+buffer, and an in-place edit would silently change what =RET= does next
+time.
 
 Candidates carry the target as a text property so =embark-target-finders=
 can recover it; a session alist is the fallback when properties are
@@ -510,6 +521,7 @@ whatever nixpkgs currently defaults to.
 | Nix system scope            | flake show's default (the current system); other systems are listed but omitted, so =.#<name>= installables stay valid      | =--all-systems= (offers installables that need remote builders)                                                                                                                                              |
 | Nix configuration outputs   | =nixosConfigurations= from flake show, =homeConfigurations= names from one =nix eval --apply builtins.attrNames=            | offering only what flake show can describe (drops home-manager), evaluating every output with =nix eval=                                                                                                     |
 | Nix outputs offered         | =packages=, =apps=, =devShells=, =checks=, =nixosConfigurations=, =homeConfigurations=                                      | =formatter= and =overlays= too (=nix fmt= is one keystroke, an overlay is not runnable), =legacyPackages= (a re-exported nixpkgs would flood the list)                                                       |
+| Nix packages                | two targets each, =nix build .#<name>= and =nix run .#<name>=                                                               | build only (a package's program is runnable, and asking for =apps= coverage would hide it); run only (building is what the list is usually for)                                                              |
 | pre-commit hook source      | =.pre-commit-config.yaml= via optional =yaml.el=, line scan otherwise                                                       | asking =pre-commit= at discovery time (no such subcommand); a hard =yaml= dependency                                                                                                                         |
 | go-task listing             | =task --list-all --json=, text fallback                                                                                     | =task --list= (hides undocumented tasks), reading the Taskfile (YAML, includes, templating: reimplementing go-task)                                                                                          |
 | Make source                 | the Makefile, read as text                                                                                                  | =make -qp= (runs =$(shell …)= at discovery time, exits non-zero when a prerequisite is missing, prints a debugging dump — 1623 lines for a 40-line Makefile — and keeps no comments, so no descriptions) |
@@ -521,6 +533,7 @@ whatever nixpkgs currently defaults to.
 | List buffer refresh         | rediscover from the buffer's directory                                                                                      | reprinting the snapshot (goes stale); leaving =g= as =revert-buffer= (Embark remaps it in a buffer it exported)                                                                                              |
 | Embark integration          | its own file, loaded by the core after the optional =require=, declaring what it uses                                       | inline in the core (an optional integration in the presentation section); a file that =requires= the core back (a recursive =require=)                                                                       |
 | Embark =RET=                | also registered in =embark-default-action-overrides=                                                                        | Embark's default of replaying =compile-targets-run=, which takes two =RET=s to run a target                                                                                                                  |
+| Editing a command           | an Embark action on the candidate (=e=) that runs a one-off copy of the target with the edited command                      | =C-u compile-targets-run= prompting for the command (a second run path in the core, and an affordance nobody discovers); editing the target struct in place (shared with the session and every buffer, so the next =RET= changes too); an always-prompt option (noise on the common case) |
 | Candidate resolution        | the text property first, then the session of the last =compile-targets-read=, kept in a global                              | a binding around =completing-read= (gone before Embark runs the action, since it quits the minibuffer first)                                                                                                 |
 | Doc format                  | Org for the prose docs; Mermaid is a =#+begin_src mermaid :file docs/img/<name>.svg= block, rendered by ob-mermaid and git-ignored | Markdown, the earlier choice: it renders Mermaid on GitHub with no build step, but the docs outgrew it and Org is this editor's native format. =AGENTS.md= and =SKILL.md= stay Markdown because those *filenames* are what makes agents read them |
 
@@ -531,7 +544,7 @@ whatever nixpkgs currently defaults to.
 | P1    | Core: walker, project backends, process helper, presentation, run/rerun       |
 | P2    | Providers: nix, pre-commit, go-task                                           |
 | P3    | =make= provider, =compile-targets-list= buffer, Embark                        |
-| P4    | Own repository, CI matrix, releases, agent =SKILL.md=                         |
+| P4    | Own repository, CI, releases, agent =SKILL.md=                                |
 
 All five are complete. A MELPA submission is deliberately not planned:
 the package is installed from this repository (a tag-pinned
@@ -577,6 +590,12 @@ Points already argued in [[*9. Known limits][§9]] are not repeated.
   with =type/name/description= and no =children= wrapper — so "a
   namespace" is "an object with no =type=". The provider drops the
   system level and dedupes keys, keeping one candidate per =.#<name>=.
+- *=nix run= installs a =packages= output as readily as an =apps= one*,
+  which is why every package gets a run target beside its build target
+  rather than run targets coming only from =apps=. A flake with both
+  =packages.default= and =apps.default= therefore emits the same key
+  twice; the dedupe keeps the first, and since the command string is
+  identical either way, which one survives is not observable.
 - *go-task's =name= is the label; =task= is the runnable name.* A
   Taskfile using =label:= reports the label in =name=, so generating
   ="task <label>"= would fail. =--list-all= also shows tasks without a

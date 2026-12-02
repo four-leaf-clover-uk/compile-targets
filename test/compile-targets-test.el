@@ -630,6 +630,8 @@ It is idempotent, so it does not matter whether Embark was loaded before
                          embark-target-finders)))
   (should (eq (keymap-lookup compile-targets-embark-keymap "RET")
               'compile-targets-embark-run))
+  (should (eq (keymap-lookup compile-targets-embark-keymap "e")
+              'compile-targets-embark-edit-and-run))
   (should (eq (keymap-parent compile-targets-embark-keymap)
               embark-general-map)))
 
@@ -691,6 +693,30 @@ to outlive the prompt for `i', `w' and the rest to find the target."
     (with-temp-buffer
       (compile-targets-embark-insert "demo: test")
       (should (equal (buffer-string) "demo test")))))
+
+(ert-deftest compile-targets-embark-edit-and-run-runs-the-edited-command ()
+  "Editing the command changes what runs, not the target it came from."
+  (let* ((directory (file-name-as-directory
+                     (make-temp-file "compile-targets-embark-edit-" t)))
+         (target (compile-targets-target-create
+                  :key "demo: test" :command '("demo" "test")
+                  :directory directory :provider 'demo
+                  :description "A demo target" :metadata '(:foo "bar")))
+         (candidate (compile-targets--candidate target))
+         (compile-history nil)
+         recorded)
+    (unwind-protect
+        (cl-letf (((symbol-function 'read-string)
+                   (lambda (&rest _) "demo test --extra"))
+                  ((symbol-function 'compile)
+                   (lambda (command &rest _)
+                     (setq recorded (cons command default-directory)))))
+          (compile-targets-embark-edit-and-run candidate)
+          (should (equal recorded (cons "demo test --extra" directory)))
+          ;; The original target is untouched.
+          (should (equal (compile-targets-target-command target)
+                         '("demo" "test"))))
+      (delete-directory directory t))))
 
 ;;; Provider test helpers
 
@@ -808,6 +834,7 @@ home-manager output needs."
                        (sort '("nix: flake check"
                                "nix: build .#checks.x86_64-linux.tests"
                                "nix: build .#emacs"
+                               "nix: run .#emacs"
                                "nix: build .#default"
                                "nix: run .#default"
                                "nix: develop .#default"
@@ -829,6 +856,8 @@ home-manager output needs."
                        "nix flake check"))
         (should (equal (compile-targets-test--command targets "nix: build .#emacs")
                        "nix build .#emacs"))
+        (should (equal (compile-targets-test--command targets "nix: run .#emacs")
+                       "nix run .#emacs"))
         (should (equal (compile-targets-test--command targets "nix: run .#default")
                        "nix run .#default"))
         (should (equal (compile-targets-test--command targets "nix: develop .#default")
@@ -870,7 +899,7 @@ home-manager output needs."
       (compile-targets-test--with-process-output (cons 0 json)
         (should (equal (compile-targets-test--keys
                         (compile-targets-nix--targets default-directory))
-                       '("nix: flake check" "nix: build .#emacs")))))))
+                       '("nix: flake check" "nix: build .#emacs" "nix: run .#emacs")))))))
 
 (ert-deftest compile-targets-nix-offers-flake-check-when-show-fails ()
   "A flake that cannot be shown still gets `nix flake check'."

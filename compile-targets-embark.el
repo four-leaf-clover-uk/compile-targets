@@ -21,10 +21,11 @@
 ;;
 ;; The actions are why a candidate has to resolve back to its
 ;; `compile-targets-target' struct: `i' inserts the command without
-;; running it, `w' copies it, `d' visits the directory it runs in, and
-;; `D' describes it.  Candidates carry the struct in a text property, so
-;; that works in an Embark collect buffer too, where the session alist
-;; bound around `completing-read' is long gone.
+;; running it, `e' edits it before running, `w' copies it, `d' visits
+;; the directory it runs in, and `D' describes it.  Candidates carry
+;; the struct in a text property, so that works in an Embark collect
+;; buffer too, where the session alist bound around `completing-read'
+;; is long gone.
 ;;
 ;; This file is loaded by `compile-targets' when Embark is available, and
 ;; registers everything through `compile-targets-embark-setup', which is
@@ -40,7 +41,12 @@
 (declare-function compile-targets--execute "compile-targets")
 (declare-function compile-targets--session-target "compile-targets")
 (declare-function compile-targets-describe-target "compile-targets")
+(declare-function compile-targets-target-create "compile-targets")
+(declare-function compile-targets-target-description "compile-targets")
 (declare-function compile-targets-target-directory "compile-targets")
+(declare-function compile-targets-target-key "compile-targets")
+(declare-function compile-targets-target-metadata "compile-targets")
+(declare-function compile-targets-target-provider "compile-targets")
 (declare-function compile-targets-list--display "compile-targets-list")
 (declare-function compile-targets-list--target-at "compile-targets-list")
 
@@ -73,6 +79,25 @@ a collect buffer whose text properties were stripped looks like."
   (interactive "sCompile target: ")
   (insert (compile-targets--command-string
            (compile-targets-embark--target candidate))))
+
+(defun compile-targets-embark-edit-and-run (candidate)
+  "Edit the shell command of the compile target CANDIDATE, then run it.
+Prompts with the command pre-filled, so a flag or argument can be
+changed before `compile' runs it; the target itself, and any other
+candidate derived from it, is left untouched."
+  (interactive "sCompile target: ")
+  (let* ((target (compile-targets-embark--target candidate))
+         (command (read-string "Compile command: "
+                               (compile-targets--command-string target)
+                               'compile-history)))
+    (compile-targets--execute
+     (compile-targets-target-create
+      :key (compile-targets-target-key target)
+      :command command
+      :directory (compile-targets-target-directory target)
+      :provider (compile-targets-target-provider target)
+      :description (compile-targets-target-description target)
+      :metadata (compile-targets-target-metadata target)))))
 
 (defun compile-targets-embark-copy (candidate)
   "Copy the shell command of the compile target CANDIDATE to the kill ring."
@@ -140,6 +165,7 @@ it after loading Embark is safe."
               (set-keymap-parent map embark-general-map)
               (keymap-set map "RET" #'compile-targets-embark-run)
               (keymap-set map "i" #'compile-targets-embark-insert)
+              (keymap-set map "e" #'compile-targets-embark-edit-and-run)
               (keymap-set map "w" #'compile-targets-embark-copy)
               (keymap-set map "d" #'compile-targets-embark-dired)
               (keymap-set map "D" #'compile-targets-embark-describe)

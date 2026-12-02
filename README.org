@@ -1,4 +1,8 @@
 * compile-targets
+[[https://github.com/four-leaf-clover-uk/compile-targets/actions/workflows/ci.yml][https://github.com/four-leaf-clover-uk/compile-targets/actions/workflows/ci.yml/badge.svg]]
+[[https://github.com/four-leaf-clover-uk/compile-targets/blob/main/LICENSE][https://img.shields.io/github/license/four-leaf-clover-uk/compile-targets.svg]]
+[[https://github.com/four-leaf-clover-uk/compile-targets/releases][https://img.shields.io/github/v/tag/four-leaf-clover-uk/compile-targets.svg?label=release]]
+
 Discover the things you can run in a directory or project — Nix flake
 outputs, pre-commit hooks, go-task tasks, Make targets — and run them
 through =completing-read= instead of a menu that has to fit on screen.
@@ -15,7 +19,7 @@ M-x compile-targets-run
 *Status: pre-alpha.* Discovery, execution, the four bundled
 providers (=nix=, =pre-commit=, =go-task=, =make=), the target list
 buffer and the Embark actions all work and are tested, and CI checks
-the package on Linux and on both supported macOS architectures. An
+the package on Linux (=x86_64-linux= and =aarch64-linux=). An
 agent-facing =SKILL.md= covers the same ground for coding agents; a
 MELPA submission is not planned. [[file:DESIGN.org][=DESIGN.org=]] explains why
 it is shaped this way, and its §9 lists what it deliberately does not
@@ -187,7 +191,7 @@ directories (=nix=, =task=) or only looks at the current one
 ** Bundled providers
 | Provider     | Marker file                                                                               | Targets                                                                                                                                                                                               |
 |--------------+-------------------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| =nix=        | =flake.nix=                                                                               | =nix flake check=, =nix build .#<package>=, =nix run .#<app>=, =nix develop .#<name> --command true=, =nix build .#checks.<system>.<name>=, =nixosConfigurations.<name>=, =homeConfigurations.<name>= |
+| =nix=        | =flake.nix=                                                                               | =nix flake check=, =nix build .#<package>=, =nix run .#<package>=, =nix run .#<app>=, =nix develop .#<name> --command true=, =nix build .#checks.<system>.<name>=, =nixosConfigurations.<name>=, =homeConfigurations.<name>= |
 | =pre-commit= | =.pre-commit-config.yaml=                                                                 | =pre-commit run --all-files=, =pre-commit run= (staged), one target per hook                                                                                                                          |
 | =go-task=    | =Taskfile.yml=, =Taskfile.yaml=, =taskfile.yml=, =taskfile.yaml=, and their =.dist= forms | one target per task, including =namespace:task=                                                                                                                                                       |
 | =make=       | =GNUmakefile=, =Makefile=, =makefile=                                                     | one target per rule, described by its =## comment=                                                                                                                                                    |
@@ -263,6 +267,7 @@ configuration loads Embark later (it is idempotent too). The
 |-------+----------------------------------------------------------|
 | =RET= | Run the target                                           |
 | =i=   | Insert its command at point                              |
+| =e=   | Edit its command in the minibuffer, then run it          |
 | =w=   | Copy its command to the kill ring                        |
 | =d=   | Open Dired at the directory it runs in                   |
 | =D=   | Describe it                                              |
