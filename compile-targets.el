@@ -4,7 +4,7 @@
 
 ;; Author: four-leaf-clover-uk
 ;; URL: https://github.com/four-leaf-clover-uk/compile-targets
-;; Version: 0.1.1
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "31.1") (dash "2.19") (s "1.13"))
 ;; Keywords: tools, convenience, processes
 
